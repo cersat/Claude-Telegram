@@ -22,7 +22,8 @@ def permission_flags():
     кнопками в Telegram. --setting-sources project,local: пользовательский ~/.claude/settings.json пропускаем — в нём
     у многих разрешено всё (Bash(*), Edit(*)…) и вопросы просто не возникали бы; MCP-коннекторы живут в local-источнике."""
     from bridge import mcpguard
-    mcp = mcpguard.config_flags()   # свои MCP-серверы бота в каждый запуск, независимо от регистрации в ~/.claude.json
+    # Автопамять Claude Code выключена: вся память — через коннектор memory (иначе две системы пишут в одни файлы)
+    mcp = [*mcpguard.config_flags(), "--settings", '{"autoMemoryEnabled": false}']   # свои MCP-серверы бота в каждый запуск, независимо от регистрации в ~/.claude.json
     if storage.load_settings().get("permissions", "allow_all") != "ask":
         return ["--dangerously-skip-permissions", *mcp]
     return ["--setting-sources", "project,local", *mcp,
@@ -258,10 +259,11 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             ]
         else:
             # Первое сообщение или нет темы — полный промпт
-            prompt = prompting.build_prompt(effective_message, reply_to=reply_to, topic_id=topic_id, current_msg_id=current_msg_id)
+            prompt = prompting.build_prompt(effective_message, reply_to=reply_to, topic_id=topic_id, current_msg_id=current_msg_id, include_system=False)
             if session_id:
                 cmd = [
                     consts.CLAUDE_BIN, *permission_flags(),
+                    "--append-system-prompt", prompting.system_append(),
                     "--model", model, *stream_flags,
                     "--session-id", session_id,
                     "-p", prompt
@@ -269,6 +271,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             else:
                 cmd = [
                     consts.CLAUDE_BIN, *permission_flags(),
+                    "--append-system-prompt", prompting.system_append(),
                     "--model", model, *stream_flags,
                     "-p", prompt
                 ]
@@ -284,9 +287,10 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             sessions = storage.load_topic_sessions()
             sessions[str(topic_id)] = new_sid
             storage.save_topic_sessions(sessions)
-            prompt = prompting.build_prompt(effective_message, reply_to=reply_to, topic_id=topic_id, current_msg_id=current_msg_id)
+            prompt = prompting.build_prompt(effective_message, reply_to=reply_to, topic_id=topic_id, current_msg_id=current_msg_id, include_system=False)
             cmd = [
                 consts.CLAUDE_BIN, *permission_flags(),
+                "--append-system-prompt", prompting.system_append(),
                 "--model", model, *stream_flags,
                 "--session-id", new_sid,
                 "-p", prompt

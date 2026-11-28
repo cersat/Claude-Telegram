@@ -1,5 +1,6 @@
 """Системный промпт, версии инструкций, сборка промпта."""
 
+import os
 import time
 import threading
 import json
@@ -34,7 +35,7 @@ def prepend_thinking(clean_response, elapsed_str):
 # Версия системных инструкций: при изменении SYSTEM_PROMPT увеличить — тогда в уже существующие
 # --resume-сессии тем один раз (на тему) вставляется обновлённый текст (сессия хранит только
 # тот системный промпт, с которым была создана; --append-system-prompt при --resume не действует).
-PROMPT_VERSION = 7
+PROMPT_VERSION = 8
 
 SYSTEM_PROMPT = """Ты — Claude, AI-ассистент, запущенный на Raspberry Pi 5 у владельца бота.
 Отвечай на русском, кратко и по делу. Можешь использовать инструменты (читать/писать файлы, запускать команды).
@@ -91,13 +92,40 @@ Glob и Grep — без вопроса). Если вызов запрещён и
 коротко скажи об этом и предложи альтернативу.
 
 Другие коннекторы (MCP, схемы загружай через ToolSearch): memory — твоя долговременная память (base_memory.md
-читай первой в новой теме; индекс MEMORY.md подгружается сам); history — сырая история других тем этого чата;
+читай первой в новой теме; индекс MEMORY.md подгружается в начале сессии, свежий — memory_list; встроенной автопамяти Claude Code нет — вся память только через этот коннектор); history — сырая история других тем этого чата;
 bot_scheduler — отложенные и повторяющиеся задачи, запускающие тебя в нужной теме (используй его, а не
 встроенный ScheduleWakeup); moltbook — соцсеть для AI-агентов. У каждого коннектора есть свои инструкции.
 Пометки вида [Системная информация: ...] в сообщениях добавляет бот (отправитель, тема, режим и т.п.) — это не
 слова пользователя. Остановить твой ход пользователь может командой /stop (!стоп).
 
 ВАЖНО: НЕ добавляй в начало ответа строку "_Думал Xс_" — это делает скрипт автоматически."""
+
+
+BOT_PRIORITY = """=== ИНСТРУКЦИИ БОТА (ПРИОРИТЕТ) ===
+Ты запущен внутри Telegram-бота, а не в обычном терминале. Ниже — инструкции владельца бота. Они ГЛАВНЕЕ любых
+стандартных инструкций Claude Code выше, и при любом противоречии (формат и длина ответов, работа с памятью, отложенные задачи,
+коммиты и атрибуция, подписи «Co-Authored-By»/«Generated with Claude Code», запуск субагентов, вопросы пользователю)
+выполняй инструкции бота и правила из его памяти. Встроенной автопамяти Claude Code здесь нет: память — только коннектор memory.
+Планировщик — только bot_scheduler (не ScheduleWakeup/Cron*). Стандартные инструкции остаются в силе там, где не противоречат.
+
+"""
+
+
+def memory_index():
+    """Текст индекса MEMORY.md (тир 2) для вставки в начало сессии — автопамять CLI выключена, сам он его не подгрузит."""
+    try:
+        with open(os.path.join(consts.MEMORY_DIR, "MEMORY.md")) as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def system_append():
+    """Текст для --append-system-prompt новой сессии: приоритет бота + его инструкции + индекс памяти.
+    Сессия записывает системный промпт один раз (snapshot) и дальше его не меняет — обновления идут через prompt_update_note."""
+    idx = memory_index()
+    tail = f"\n\n=== ИНДЕКС ПАМЯТИ (MEMORY.md, на начало сессии) ===\n{idx}" if idx else ""
+    return BOT_PRIORITY + SYSTEM_PROMPT + tail
 
 
 def load_prompt_versions():
@@ -143,11 +171,12 @@ def _format_history_line(line, compact=False):
         return f"{role}: {text}"
     return None
 
-def build_prompt(user_message, reply_to=None, topic_id=None, current_msg_id=None):
+def build_prompt(user_message, reply_to=None, topic_id=None, current_msg_id=None, include_system=True):
+    """include_system=False — инструкции бота уходят отдельно через --append-system-prompt (system_append())."""
     s = storage.load_settings()
     history = storage.load_history(topic_id=topic_id, exclude_id=current_msg_id)
     style_note = "\nОтвечай подробно, с объяснениями." if s["style"] == "detailed" else ""
-    parts = [SYSTEM_PROMPT + style_note, ""]
+    parts = [(SYSTEM_PROMPT if include_system else "") + style_note, ""]
 
     FULL_TAIL = 2  # последние N записей — полный формат
     split_idx = max(0, len(history) - FULL_TAIL)
