@@ -23,7 +23,7 @@ def permission_flags():
     у многих разрешено всё (Bash(*), Edit(*)…) и вопросы просто не возникали бы; MCP-коннекторы живут в local-источнике."""
     from bridge import mcpguard
     # Автопамять Claude Code выключена: вся память — через коннектор memory (иначе две системы пишут в одни файлы)
-    mcp = [*mcpguard.config_flags(), "--settings", '{"autoMemoryEnabled": false}']   # свои MCP-серверы бота в каждый запуск, независимо от регистрации в ~/.claude.json
+    mcp = [*mcpguard.config_flags(), "--settings", '{"autoMemoryEnabled": false, "attribution": {"commit": "", "pr": ""}}']   # свои MCP-серверы бота в каждый запуск, независимо от регистрации в ~/.claude.json
     if storage.load_settings().get("permissions", "allow_all") != "ask":
         return ["--dangerously-skip-permissions", *mcp]
     return ["--setting-sources", "project,local", *mcp,
