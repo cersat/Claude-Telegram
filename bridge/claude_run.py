@@ -263,7 +263,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             if session_id:
                 cmd = [
                     consts.CLAUDE_BIN, *permission_flags(),
-                    "--append-system-prompt", prompting.system_append(),
+                    "--system-prompt", prompting.system_append(),
                     "--model", model, *stream_flags,
                     "--session-id", session_id,
                     "-p", prompt
@@ -271,7 +271,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             else:
                 cmd = [
                     consts.CLAUDE_BIN, *permission_flags(),
-                    "--append-system-prompt", prompting.system_append(),
+                    "--system-prompt", prompting.system_append(),
                     "--model", model, *stream_flags,
                     "-p", prompt
                 ]
@@ -290,7 +290,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             prompt = prompting.build_prompt(effective_message, reply_to=reply_to, topic_id=topic_id, current_msg_id=current_msg_id, include_system=False)
             cmd = [
                 consts.CLAUDE_BIN, *permission_flags(),
-                "--append-system-prompt", prompting.system_append(),
+                "--system-prompt", prompting.system_append(),
                 "--model", model, *stream_flags,
                 "--session-id", new_sid,
                 "-p", prompt
