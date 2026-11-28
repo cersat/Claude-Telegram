@@ -545,6 +545,31 @@ def handle_callback(cq):
         if data == "settings_noop":
             tgapi.answer_callback(cq_id)
             return
+        elif data in ("settings_topics", "settings_back") or data.startswith("settings_tp_"):
+            if data.startswith("settings_tp_"):
+                tid = data[len("settings_tp_"):]
+                if tid not in [t for t, _ in keyboards.all_history_topics()]:
+                    tgapi.answer_callback(cq_id, "Неизвестная тема")
+                    return
+                closed = list(s.get("closed_topics", []))
+                if tid in closed:
+                    closed.remove(tid)
+                else:
+                    closed.append(tid)
+                s["closed_topics"] = closed
+                storage.save_settings(s)
+                tgapi.answer_callback(cq_id, "Закрыта 🔒" if tid in closed else "Открыта ✅")
+            else:
+                tgapi.answer_callback(cq_id)
+            if data != "settings_back":
+                requests.post(f"{core.API}/editMessageText", json={
+                    "chat_id": cq_chat_id,
+                    "message_id": msg_id,
+                    "text": mdfmt.markdown_to_html(keyboards.get_topics_text()),
+                    "parse_mode": "HTML",
+                    "reply_markup": keyboards.get_topics_inline()
+                })
+                return
         elif data == "settings_clear_history":
             storage.reset_history(claude_run.chat_thread_to_topic_id(cq_chat_id, cq_thread_id))
             tgapi.answer_callback(cq_id, "История очищена")

@@ -53,6 +53,9 @@ DEFAULT_SETTINGS = {
     # "allow_all" — claude запускается с --dangerously-skip-permissions (как раньше), "ask" — вызовы Bash/Write/Edit и т.п.
     # согласуются с владельцем кнопками в чате (см. permission_mcp_server.py). Меняется в ⚙️ Настройки, без перезапуска.
     "permissions": "allow_all",
+    # topic_id тем ("group_1978", "group_general", "dm"), чья история закрыта для чтения коннектором history.
+    # Меняется в ⚙️ Настройки → «Доступность тем», без перезапуска.
+    "closed_topics": [],
 }
 
 def load_settings():

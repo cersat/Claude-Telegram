@@ -1,6 +1,6 @@
 """Клавиатуры, инлайн-меню и кнопки Claude (telegram_send_buttons)."""
 
-from bridge import storage
+from bridge import storage, consts
 
 
 def get_main_keyboard(topic_id=None, selective=False):
@@ -73,9 +73,44 @@ def get_settings_inline():
             [model_btn("fable", "Fable"), model_btn("sonnet", "Sonnet")],
             [model_btn("opus", "Opus"), model_btn("haiku", "Haiku")],
             [perm_btn("allow_all", "✅ Разрешать всё"), perm_btn("ask", "🔐 Спрашивать")],
+            [{"text": "📂 Доступность тем", "callback_data": "settings_topics"}],
             [{"text": "🗑 Очистить историю", "callback_data": "settings_clear_history"}],
         ]
     }
+
+
+def all_history_topics():
+    """[(topic_id, название)] всех тем, историю которых умеет читать коннектор history."""
+    import json
+    try:
+        with open(consts.TOPICS_FILE) as f:
+            topics = json.load(f)
+    except Exception:
+        topics = {}
+    res = [(f"group_{tid}", name) for tid, name in topics.items()]
+    res.append(("group_general", "General"))
+    res.append(("dm", "Личные сообщения"))
+    return res
+
+
+def get_topics_text():
+    return ("📂 *Доступность тем*\n\nЗакрытую тему (🔒) Claude не сможет читать через history: "
+            "вместо истории он получит просьбу не трогать тему или попросить тебя её открыть.")
+
+
+def get_topics_inline():
+    closed = set(storage.load_settings().get("closed_topics", []))
+    rows, row = [], []
+    for tid, name in all_history_topics():
+        mark = "🔒" if tid in closed else "✅"
+        row.append({"text": f"{mark} {name}"[:40], "callback_data": f"settings_tp_{tid}"})
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([{"text": "⬅️ Назад", "callback_data": "settings_back"}])
+    return {"inline_keyboard": rows}
 
 POWER_INLINE = {
     "inline_keyboard": [

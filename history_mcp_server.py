@@ -131,6 +131,20 @@ def _resolve_telegram_topic(topic):
     return None
 
 
+def _closed_topics():
+    try:
+        with open(consts.SETTINGS_FILE) as f:
+            return set(json.load(f).get("closed_topics", []))
+    except Exception:
+        return set()
+
+
+def _closed_msg(name):
+    return (f"ДОСТУП ЗАКРЫТ: тема {name!r} недоступна для чтения — владелец отключил её в настройках бота. "
+            f"Не пытайся читать эту тему никакими способами. Если история нужна, попроси владельца открыть тему "
+            f"(⚙️ Настройки → Доступность тем).")
+
+
 @mcp.tool()
 def history_list() -> str:
     """📃 Список тем, историю которых можно прочитать: название темы и сколько её сообщений уже проиндексировано.
@@ -138,11 +152,15 @@ def history_list() -> str:
     if not consts.HISTORY_FROM_TELEGRAM:
         return _history_list_disk()
     lines = []
+    closed = _closed_topics()
     for thread_id, name in _load_topics().items():
         n = len(tghistory.index(f"group_{thread_id}"))
-        lines.append(f"{name} — тема №{thread_id}, сообщений в индексе: {n}")
-    lines.append(f"General — сообщений в индексе: {len(tghistory.index('group_general'))}")
-    lines.append(f"Личные сообщения (ЛС) — сообщений в индексе: {len(tghistory.index('dm'))}")
+        lock = " 🔒 закрыта владельцем" if f"group_{thread_id}" in closed else ""
+        lines.append(f"{name} — тема №{thread_id}, сообщений в индексе: {n}{lock}")
+    lines.append(f"General — сообщений в индексе: {len(tghistory.index('group_general'))}"
+                 + (" 🔒 закрыта владельцем" if "group_general" in closed else ""))
+    lines.append(f"Личные сообщения (ЛС) — сообщений в индексе: {len(tghistory.index('dm'))}"
+                 + (" 🔒 закрыта владельцем" if "dm" in closed else ""))
     return "\n".join(lines)
 
 
@@ -150,11 +168,13 @@ def history_list() -> str:
 def history_read(topic: str, limit: int = 50) -> str:
     """📃 Читает историю переписки указанной темы (имя темы, номер темы, topic_id или 'general') прямо из Telegram.
     limit — сколько последних записей вернуть (по умолчанию 50). Карточки инструментов бота в историю не входят."""
-    if not consts.HISTORY_FROM_TELEGRAM:
-        return _history_read_disk(topic, limit)
-    topic_id = _resolve_telegram_topic(topic)
+    topic_id = _resolve_telegram_topic(topic) if consts.HISTORY_FROM_TELEGRAM else _resolve_topic_id(topic)
     if topic_id is None:
         return f"Тема {topic!r} не найдена. Используй history_list чтобы посмотреть доступные."
+    if topic_id in _closed_topics() or topic_id.replace("group_", "", 1) in {c.replace("group_", "", 1) for c in _closed_topics()}:
+        return _closed_msg(topic)
+    if not consts.HISTORY_FROM_TELEGRAM:
+        return _history_read_disk(topic, limit)
     lines = tghistory.get_lines(topic_id, limit if limit and limit > 0 else 50, name="mcp")
     if not lines:
         return (f"Записей в теме {topic_id!r} нет: она пуста, ещё не проиндексирована (индекс строится в фоне "
