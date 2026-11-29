@@ -130,11 +130,54 @@ def rich_text(msg_id):
     return d.get(str(msg_id), "") if isinstance(d, dict) else ""
 
 
+def _node_text(n):
+    """Текст узла rich-текста (TextPlain / TextConcat / TextFixed / … → строка)."""
+    if isinstance(n, list):
+        return "".join(_node_text(x) for x in n)
+    if not isinstance(n, dict):
+        return ""
+    if n.get("_") == "TextPlain":
+        return n.get("text", "")
+    if isinstance(n.get("texts"), list):
+        return _node_text(n["texts"])
+    return _node_text(n.get("text")) if isinstance(n.get("text"), dict) else ""
+
+
+def rich_message_text(rm):
+    """Текст из message.rich_message (Telethon 1.46+ парсит блоки, но raw_text для них пустой): таблицы —
+    строки «а | б | в», остальные блоки — их текст. Пустая строка, если ничего не извлеклось."""
+    try:
+        d = rm.to_dict()
+    except Exception:
+        return ""
+    lines = []
+
+    def walk(b):
+        if isinstance(b, list):
+            for x in b:
+                walk(x)
+        elif isinstance(b, dict):
+            if b.get("_") == "PageBlockTable":
+                for row in b.get("rows", []):
+                    lines.append(" | ".join(_node_text(c.get("text")) for c in row.get("cells", [])))
+            else:
+                t = _node_text(b.get("text")) if isinstance(b.get("text"), dict) else ""
+                if t:
+                    lines.append(t)
+                for k, v in b.items():
+                    if k != "text" and isinstance(v, (list, dict)):
+                        walk(v)
+    walk(d.get("blocks", []))
+    return "\n".join(l for l in lines if l.strip())
+
+
 def _line(m):
     """'U|2026-10-27 18:56|текст' / 'C|…' — формат прежних файлов истории (его понимает build_prompt) или None."""
     if getattr(m, "action", None) is not None:
         return None
     text = (getattr(m, "message", "") or "").strip()
+    if not text and getattr(m, "rich_message", None) is not None:
+        text = rich_message_text(m.rich_message).strip()
     if not text and getattr(m, "out", False):
         text = rich_text(getattr(m, "id", 0)).strip()
     if not text:
