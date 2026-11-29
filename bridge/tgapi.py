@@ -161,6 +161,54 @@ def _send_with_retry(payload, attempts=4, max_wait=65, method="sendMessage"):
     return d
 
 
+def _split_markdown(text, limit):
+    """Режет markdown на куски ≤ limit символов: по пустой строке, затем по строке, затем по пробелу, в крайнем
+    случае жёстко. Блок ``` на границе закрывается и открывается заново в следующем куске."""
+    pieces, cur, fence = [], "", None   # fence — открывающая строка ``` текущего блока кода (или None)
+
+    def flush():
+        nonlocal cur
+        if cur.strip():
+            pieces.append(cur.rstrip("\n") + ("\n```" if fence else ""))
+        cur = (fence + "\n") if fence else ""
+
+    lim = limit - 20
+
+    def atoms(line):
+        while len(line) > lim:
+            cut = line.rfind(" ", 0, lim)
+            cut = cut if cut > 0 else lim
+            yield line[:cut]
+            line = line[cut:].lstrip(" ")
+        yield line
+
+    for line in text.split("\n"):
+        for part in atoms(line):
+            if len(cur) + len(part) + 1 > limit - 8 and cur.strip():
+                flush()
+            cur += part + "\n"
+        if line.strip().startswith("```"):
+            fence = None if fence else line.strip()
+        elif not line.strip() and not fence and len(cur) > limit * 0.6:
+            flush()          # пустая строка вне кода — предпочтительная граница
+    flush()
+    return pieces or [text[:limit]]
+
+
+def _split_to_html(text, to_html, limit=3500):
+    """Куски markdown → HTML, каждый ≤ 4096; слишком раздутый разметкой кусок режется пополам заново."""
+    out = []
+    for piece in _split_markdown(text, limit):
+        h = to_html(piece)
+        if len(h) <= 4096:
+            out.append(h)
+        elif limit > 500:
+            out.extend(_split_to_html(piece, to_html, limit // 2))
+        else:
+            out.extend(h[i:i + 4096] for i in range(0, len(h), 4096))
+    return out
+
+
 def _send_single_text(text, reply_markup=None, chat_id=None, thread_id=None, reply_to=None, attach_keyboard=True):
     """Отправляет одно сообщение (с разбивкой по 4096 если нужно). Markdown-разметка
     парсится всегда. attach_keyboard=False — не подставлять авто-клавиатуру (для сообщений
@@ -169,11 +217,16 @@ def _send_single_text(text, reply_markup=None, chat_id=None, thread_id=None, rep
     target_chat = chat_id if chat_id is not None else GROUP_CHAT_ID
     if attach_keyboard:
         reply_markup = _ensure_keyboard(reply_markup, target_chat, thread_id)
-    text = mdfmt.markdown_to_html(text)
-    text = text.replace('\x01', '<i>').replace('\x02', '</i>')
+    def _html(md):
+        h = mdfmt.markdown_to_html(md)
+        return h.replace('\x01', '<i>').replace('\x02', '</i>')
+
+    chunks = [_html(text)]
+    if len(chunks[0]) > 4096:
+        # Режем markdown (а не готовый HTML) по границам абзацев/строк/слов — теги и блоки кода остаются целыми
+        chunks = _split_to_html(text, _html)
     msg_id = None
-    for i in range(0, len(text), 4096):
-        chunk = text[i:i+4096]
+    for n, chunk in enumerate(chunks):
         payload = {
             "chat_id": target_chat,
             "text": chunk,
@@ -181,9 +234,9 @@ def _send_single_text(text, reply_markup=None, chat_id=None, thread_id=None, rep
         }
         if thread_id is not None:
             payload["message_thread_id"] = thread_id
-        if reply_to is not None and i == 0:
+        if reply_to is not None and n == 0:
             payload["reply_parameters"] = {"message_id": reply_to}
-        if reply_markup and i + 4096 >= len(text):
+        if reply_markup and n == len(chunks) - 1:
             payload["reply_markup"] = reply_markup
         d = _send_with_retry(payload)
         if not d.get("ok") and "can't parse entities" in str(d.get("description", "")):
@@ -193,9 +246,9 @@ def _send_single_text(text, reply_markup=None, chat_id=None, thread_id=None, rep
             d = _send_with_retry(payload)
         if d.get("ok"):
             mid = d["result"]["message_id"]
-            if i == 0:
+            if n == 0:
                 msg_id = mid
-            cache_sent_message(mid, text, chat_id=target_chat, thread_id=thread_id)
+            cache_sent_message(mid, chunk, chat_id=target_chat, thread_id=thread_id)
     return msg_id
 
 
@@ -223,6 +276,12 @@ def send_rich(markdown, chat_id=None, thread_id=None, reply_markup=None):
     d = _send_with_retry(payload, method="sendRichMessage")
     if d.get("ok"):
         mid = d["result"]["message_id"]
+        if consts.HISTORY_FROM_TELEGRAM:
+            try:
+                from bridge import tghistory
+                tghistory.note_rich_text(mid, markdown)
+            except Exception as e:
+                print(f"[send_rich] не удалось запомнить текст для истории: {e}")
         cache_sent_message(mid, markdown, chat_id=target_chat, thread_id=thread_id)
         return mid
     print(f"[send_rich] Telegram отверг rich-сообщение ({d.get('description')}) — шлю обычным текстом")

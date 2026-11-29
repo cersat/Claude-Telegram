@@ -66,6 +66,7 @@ CLAUDE_ALLOWED_TOOLS = ["Read", "Glob", "Grep", "Bash(true)", "mcp__memory", "mc
                         "mcp__bot_scheduler", "mcp__telegram", "mcp__perm"]
 
 # ── История из Telegram вместо файлов (bridge/tghistory.py) ──
+RICH_TEXTS_FILE = os.path.join(BRIDGE_DIR, "rich_texts.json")      # markdown rich-сообщений бота (Telethon читает их пустыми)
 HISTORY_INDEX_FILE = os.path.join(BRIDGE_DIR, "history_index.json")      # только id сообщений по темам (тексты — в Telegram)
 HISTORY_CUTOFF_FILE = os.path.join(BRIDGE_DIR, "history_cutoff.json")   # «Очистить историю» = запомнить id, раньше которого не читаем
 

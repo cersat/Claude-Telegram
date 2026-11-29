@@ -106,11 +106,37 @@ def _topic_of(m):
     return None
 
 
+# Rich-сообщения (таблицы, sendRichMessage) Telethon читает пустыми — их markdown бот запоминает при отправке сам.
+_RICH_CAP = 300
+_rich_lock = threading.Lock()
+
+
+def note_rich_text(msg_id, text):
+    with _rich_lock:
+        d = _load_json(consts.RICH_TEXTS_FILE)
+        d = d if isinstance(d, dict) else {}
+        d[str(msg_id)] = text[:1500]
+        if len(d) > _RICH_CAP:
+            for k in sorted(d, key=int)[:len(d) - _RICH_CAP]:
+                del d[k]
+        tmp = consts.RICH_TEXTS_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, consts.RICH_TEXTS_FILE)
+
+
+def rich_text(msg_id):
+    d = _load_json(consts.RICH_TEXTS_FILE)
+    return d.get(str(msg_id), "") if isinstance(d, dict) else ""
+
+
 def _line(m):
     """'U|2026-10-27 18:56|текст' / 'C|…' — формат прежних файлов истории (его понимает build_prompt) или None."""
     if getattr(m, "action", None) is not None:
         return None
     text = (getattr(m, "message", "") or "").strip()
+    if not text and getattr(m, "out", False):
+        text = rich_text(getattr(m, "id", 0)).strip()
     if not text:
         kind = type(getattr(m, "media", None)).__name__.replace("MessageMedia", "").lower()
         text = f"[{kind}]" if kind and kind != "nonetype" else ""
