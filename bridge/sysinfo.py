@@ -1,5 +1,6 @@
 """Система: вентилятор, инфо, лимиты, shell/python-команды, Gemma-песочница, счётчик ошибок лога."""
 
+from datetime import datetime
 import time
 import subprocess
 import os
@@ -165,6 +166,86 @@ def get_info_text():
     return "\n".join(lines)
 
 
+_MONTHS_RU = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+_TIPS_RU = [
+    (r"Start fresh when you switch tasks.*", "Начинай с чистого листа при смене задачи (сброс сессии)"),
+    (r"Compact before you step away.*", "Сжимай контекст перед перерывом"),
+    (r"Review sessions active over many hours.*whole sessions with requests in (\d+) or more separate hours",
+     r"Долгие сессии: запросы в \1 и более разных часах"),
+    (r"Turn off (\S+) when you don't need it", r"Отключай \1, когда он не нужен"),
+]
+
+
+def _plural(n, one, few, many):
+    n = int(n)
+    if 11 <= n % 100 <= 14:
+        return many
+    return one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many
+
+
+def _bar(pct, width=10):
+    filled = round(width * pct / 100)
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def _reset_ru(raw):
+    """'Dec 6, 10:40pm (Asia/Tbilisi)' → '6 дек, 22:40 (через 3 ч 27 мин)' (по часовому поясу бота)."""
+    from bridge import limits
+    ts = limits.parse_reset(f"resets {raw}")
+    if ts is None:
+        return raw
+    dt = datetime.fromtimestamp(ts, core.now_local().tzinfo)
+    left = max(0, int(ts - time.time()))
+    d, h, m = left // 86400, left % 86400 // 3600, left % 3600 // 60
+    rel = " ".join(x for x in (f"{d} д" if d else "", f"{h} ч" if h else "", f"{m} мин" if m and not d else "") if x) or "меньше минуты"
+    return f"{dt.day} {_MONTHS_RU[dt.month - 1]}, {dt:%H:%M} (через {rel})"
+
+
+def format_usage(text):
+    """Английский вывод /usage → читаемый русский текст с полосками. Не разобралось — исходный текст как есть."""
+    lines = [l.rstrip() for l in text.splitlines()]
+    out, parsed = ["⏱ *Лимиты Claude*"], False
+    if any("subscription" in l for l in lines[:2]):
+        out.append("_Расходуется подписка Claude_")
+    section = None
+    for l in lines:
+        st = l.strip()
+        m = re.match(r"Current (session|week)(?: \(([^)]*)\))?: (\d+)% used(?: · resets (.+))?$", st)
+        if m:
+            kind, scope, pct, reset = m.groups()
+            name = "Текущая сессия (5 часов)" if kind == "session" else "Текущая неделя"
+            if scope:
+                name += " — " + ("все модели" if scope == "all models" else scope)
+            out.append(f"\n*{name}*\n{_bar(int(pct))} *{pct}%*" + (f"\nСброс: {_reset_ru(reset)}" if reset else ""))
+            parsed = True
+            continue
+        if st.startswith("What's contributing"):
+            out.append("\n*Что расходует лимит*")
+            continue
+        if st.startswith("Approximate"):
+            out.append("_Приблизительно, только сессии на этой машине_")
+            continue
+        m = re.match(r"Last (\d+)(h|d) · (\d+) requests? · (\d+) sessions?$", st)
+        if m:
+            n, unit, req, ses = m.groups()
+            out.append(f"\n*За {n} {'ч' if unit == 'h' else 'дн'}*: {req} {_plural(req, 'запрос', 'запроса', 'запросов')}, {ses} {_plural(ses, 'сессия', 'сессии', 'сессий')}")
+            continue
+        m = re.match(r"(\d+)%\s+(.+)$", st)
+        if m:
+            tip = m.group(2)
+            for pat, rep in _TIPS_RU:
+                if re.search(pat, tip):
+                    tip = re.sub(pat, rep, tip)
+                    break
+            out.append(f"• {m.group(1)}% — {tip}")
+            continue
+        m = re.match(r"Top MCP servers: (.+)$", st)
+        if m:
+            out.append("• Больше всего у MCP: " + m.group(1).replace("%,", "%,"))
+            continue
+    return "\n".join(out) if parsed else None
+
+
 def get_usage_text():
     """Запускает /usage через claude CLI — синтетический ответ самого Claude Code
     (не настоящий запрос к API, total_cost_usd=0, мгновенно), с процентом использования
@@ -179,7 +260,14 @@ def get_usage_text():
             env={**os.environ, "HOME": consts.HOME}
         )
         text = result.stdout.strip()
-        return f"⏱ {text}" if text else "⚠️ Не удалось получить данные об использовании."
+        if not text:
+            return "⚠️ Не удалось получить данные об использовании."
+        try:
+            pretty = format_usage(text)
+        except Exception as e:
+            print(f"[usage] не удалось отформатировать: {type(e).__name__}: {e}")
+            pretty = None
+        return pretty or f"⏱ {text}"
     except Exception as e:
         return f"⚠️ Ошибка получения /usage: {e}"
 
