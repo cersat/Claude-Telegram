@@ -133,11 +133,21 @@ def save_history(role, text, topic_id=None):
     with open(hfile, "a") as f:
         f.write(f"{prefix}|{ts}|{safe}\n")
 
+def record_reaction(topic_id, text):
+    """Кладёт реакцию владельца в историю темы (без запуска агента)."""
+    if _from_telegram(topic_id):
+        from bridge import tghistory
+        tghistory.add_reaction(topic_id, text)
+    else:
+        save_history("Пользователь", f"[реакция] {text}", topic_id=topic_id)
+
+
 def reset_history(topic_id=None):
     """«Очистить историю»: на диске — обнуляет файл; при истории из Telegram сообщения удалить нельзя, поэтому
     запоминается id, раньше которого история темы больше не читается."""
     if _from_telegram(topic_id):
         from bridge import tghistory
+        tghistory.clear_reactions(topic_id)
         known = tghistory.index(topic_id)
         tghistory.set_cutoff(topic_id, max(known + [tghistory.newest_id(topic_id)]))
     else:

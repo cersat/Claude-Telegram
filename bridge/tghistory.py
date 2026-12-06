@@ -336,6 +336,46 @@ def set_cutoff(topic_id, msg_id):
         json.dump(data, f)
 
 
+# ── реакции владельца: сообщениями они не являются, поэтому лежат в своём файле и подмешиваются к истории по времени ──
+_REACT_CAP = 100
+_react_lock = threading.Lock()
+
+
+def add_reaction(topic_id, text):
+    """Запоминает реакцию владельца в теме (строка истории 'U|время|[реакция] …'), агента не запускает."""
+    from bridge import core
+    ts = core.now_local().strftime("%Y-%m-%d %H:%M")
+    with _react_lock:
+        d = _load_json(consts.REACTIONS_FILE)
+        d = d if isinstance(d, dict) else {}
+        lst = d.setdefault(str(topic_id), [])
+        lst.append(f"U|{ts}|[реакция] {text.replace(chr(10), ' ').strip()}"[:600])
+        d[str(topic_id)] = lst[-_REACT_CAP:]
+        tmp = consts.REACTIONS_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, consts.REACTIONS_FILE)
+
+
+def clear_reactions(topic_id):
+    with _react_lock:
+        d = _load_json(consts.REACTIONS_FILE)
+        if isinstance(d, dict) and d.pop(str(topic_id), None) is not None:
+            with open(consts.REACTIONS_FILE, "w") as f:
+                json.dump(d, f, ensure_ascii=False)
+
+
+def _with_reactions(topic_id, lines, limit):
+    d = _load_json(consts.REACTIONS_FILE)
+    extra = d.get(str(topic_id), []) if isinstance(d, dict) else []
+    if not extra:
+        return lines
+    first = lines[0].split("|", 2)[1] if lines and lines[0].count("|") >= 2 else ""
+    extra = [l for l in extra if l.split("|", 2)[1] >= first]   # только внутри окна прочитанных сообщений
+    merged = sorted(lines + extra, key=lambda l: l.split("|", 2)[1] if l.count("|") >= 2 else "")
+    return merged[-limit:]
+
+
 def get_lines(topic_id, limit=60, exclude_id=None, name="bot"):
     """Последние limit записей темы (старые сверху). exclude_id — id сообщения, которое сейчас обрабатывается (оно уже
     есть в промпте, в историю не входит). Ошибка сети/Telegram → [] (бот работает дальше без истории, а не падает).
@@ -346,7 +386,8 @@ def get_lines(topic_id, limit=60, exclude_id=None, name="bot"):
     chat_id, thread_id = target
     hi = 10 ** 12   # всё известное, вплоть до самого свежего
     try:
-        return reader(name).run(lambda c: _read(c, chat_id, thread_id, topic_id, limit, hi, cutoff(topic_id), exclude_id))
+        lines = reader(name).run(lambda c: _read(c, chat_id, thread_id, topic_id, limit, hi, cutoff(topic_id), exclude_id))
+        return _with_reactions(topic_id, lines, limit)
     except Exception as e:
         print(f"[tghistory] не удалось прочитать историю {topic_id}: {type(e).__name__}: {e}")
         return []

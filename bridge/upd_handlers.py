@@ -2,7 +2,7 @@
 
 import threading
 from secrets_local import ALLOWED_USER_ID, GROUP_CHAT_ID
-from bridge import claude_run, tgapi
+from bridge import claude_run, tgapi, storage
 
 
 def handle_poll_update(poll):
@@ -171,8 +171,8 @@ def handle_reaction(update):
     else:
         react_topic_id = "group_general"  # не нашли в кэше — считаем General
 
-    def run_claude_reaction(_topic=react_topic_id, _cid=react_chat_id, _tid=react_thread_id):
-        claude_run.run_claude_turn(f"[Пользователь {reaction_text}]", chat_id=_cid, thread_id=_tid, topic_id=_topic,
-                         save_user_history=f"[реакция] {reaction_text}", history_topic=_topic)
-
-    threading.Thread(target=run_claude_reaction, daemon=True).start()
+    # Реакция попадает в историю темы, но агента не запускает — Claude увидит её при следующем сообщении
+    try:
+        storage.record_reaction(react_topic_id, reaction_text)
+    except Exception as e:
+        print(f"[REACTION] не удалось записать в историю: {type(e).__name__}: {e}")
