@@ -343,7 +343,9 @@ _react_lock = threading.Lock()
 
 def add_reaction(topic_id, text):
     """Запоминает реакцию владельца в теме (строка истории 'U|время|[реакция] …'), агента не запускает."""
+    import html
     from bridge import core
+    text = html.unescape(re.sub(r"<[^>]+>", "", text))   # сниппет сообщения кэшируется как HTML — убираем теги
     ts = core.now_local().strftime("%Y-%m-%d %H:%M")
     with _react_lock:
         d = _load_json(consts.REACTIONS_FILE)
