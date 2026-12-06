@@ -167,12 +167,16 @@ def get_info_text():
 
 
 _MONTHS_RU = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+# Подсказки /usage: (шаблон исходной строки, заголовок, пояснение); {1} — первая группа шаблона
 _TIPS_RU = [
-    (r"Start fresh when you switch tasks.*", "Начинай с чистого листа при смене задачи (сброс сессии)"),
-    (r"Compact before you step away.*", "Сжимай контекст перед перерывом"),
-    (r"Review sessions active over many hours.*whole sessions with requests in (\d+) or more separate hours",
-     r"Долгие сессии: запросы в \1 и более разных часах"),
-    (r"Turn off (\S+) when you don't need it", r"Отключай \1, когда он не нужен"),
+    (r"Start fresh when you switch tasks", "Накопленный контекст прошлых задач",
+     "На каждый запрос заново отправляется вся история сессии. Когда тема сменилась, старая история только зря расходует лимит. Помогает: кнопка «Сброс» при смене темы."),
+    (r"Compact before you step away", "Остывший кэш после пауз",
+     "Пока ты пишешь часто, контекст дешёвый (кэш). После долгой паузы кэш остывает, и весь контекст считается заново по полной цене. Помогает: не оставлять разросшуюся сессию на паузу, а сбросить её."),
+    (r"Review sessions active over many hours.*?(\d+) or more separate hours", "Сессии, живущие много часов",
+     "Сессия, в которой есть запросы в {1} и более разных часах: после каждого перерыва её контекст заново пересчитывается. Помогает: сброс, когда сессия разрослась."),
+    (r"Turn off (\S+) when you don't need it", "Коннектор «{1}»",
+     "Его описания инструментов добавляются к каждому запросу, поэтому он постоянно расходует лимит, даже когда не используется."),
 ]
 
 
@@ -223,7 +227,7 @@ def format_usage(text):
             out.append("\n*Что расходует лимит*")
             continue
         if st.startswith("Approximate"):
-            out.append("_Приблизительно, только сессии на этой машине_")
+            out.append("_Приблизительно, только эта машина. Проценты — доли расхода по причинам, они пересекаются и в сумме могут быть больше 100%._")
             continue
         m = re.match(r"Last (\d+)(h|d) · (\d+) requests? · (\d+) sessions?$", st)
         if m:
@@ -232,16 +236,19 @@ def format_usage(text):
             continue
         m = re.match(r"(\d+)%\s+(.+)$", st)
         if m:
-            tip = m.group(2)
-            for pat, rep in _TIPS_RU:
-                if re.search(pat, tip):
-                    tip = re.sub(pat, rep, tip)
+            pct, tip = m.groups()
+            for pat, title, desc in _TIPS_RU:
+                tm = re.search(pat, tip)
+                if tm:
+                    g = tm.group(1) if tm.groups() else ""
+                    out.append(f"• *{pct}%* {title.replace('{1}', g)}\n  _{desc.replace('{1}', g)}_")
                     break
-            out.append(f"• {m.group(1)}% — {tip}")
+            else:
+                out.append(f"• *{pct}%* {tip}")
             continue
         m = re.match(r"Top MCP servers: (.+)$", st)
         if m:
-            out.append("• Больше всего у MCP: " + m.group(1).replace("%,", "%,"))
+            out.append("• Больше всего расходуют коннекторы: " + m.group(1))
             continue
     return "\n".join(out) if parsed else None
 
