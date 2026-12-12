@@ -158,8 +158,10 @@ def handle_media_group_item(media_group_id, item, ctx):
             if late is not None:
                 # альбом уже отправлялся, а части приходят дальше: для бота это новая группа и новый ход
                 print(f"[album split] часть альбома {media_group_id} пришла через {time.time() - late:.1f} с после предыдущей отправки (debounce {MEDIA_GROUP_DEBOUNCE} с)")
-            group = {"items": [], "ctx": ctx, "timer": None}
+            group = {"items": [], "ctx": ctx, "timer": None, "gids": []}
             media_groups[key] = group
+        if media_group_id not in group["gids"]:
+            group["gids"].append(media_group_id)
         group["items"].append(item)
         if item.get("caption"):
             group["ctx"]["caption"] = item["caption"]
@@ -176,14 +178,15 @@ def flush_media_group(key):
         group = media_groups.pop(key, None)
         if group:
             now = time.time()
-            _flushed_groups[key[2]] = now
+            for gid in group["gids"]:
+                _flushed_groups[gid] = now
             for gid in [g for g, t in _flushed_groups.items() if now - t > 3600]:
                 del _flushed_groups[gid]
     if not group:
         return
     items = group["items"]
     ctx = group["ctx"]
-    print(f"[album] отправка группы {key[2]}: частей {len(items)}")
+    print(f"[album] отправка группы {','.join(map(str, group['gids']))}: частей {len(items)}")
 
     lines = []
     for it in items:
