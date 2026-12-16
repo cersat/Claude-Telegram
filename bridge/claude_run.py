@@ -12,6 +12,10 @@ from bridge import cardview, consts, core, procs, prompting, storage, tgapi
 
 STOPPED_SENTINEL = "🛑 Остановлено пользователем."
 LIMIT_HIT = "__limit_hit__"      # run_claude_turn вернул это, если ход не состоялся из-за лимита (запрос повторится сам)
+# Служебные вызовы: для владельца это шум, карточка в чате не рисуется (сам вызов выполняется как обычно)
+SERVICE_TOOLS = frozenset([
+    "ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop",
+    "EnterPlanMode", "ExitPlanMode", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"])
 DO_NOTHING_TOOL = "mcp__do_nothing__do_nothing"
 DO_NOTHING_SENTINEL = "__do_nothing__"   # run_claude_streaming вернул это: Claude вызвал do_nothing без финального текста
 AUTH_FAILED = "__auth_failed__"  # run_claude_turn вернул это, если ход не состоялся из-за ошибки входа
@@ -72,6 +76,7 @@ def run_claude_streaming(cmd, on_event=None, proc_key=None, extra_env=None, abor
       kind="tg_action",  payload={"name", "input"}             — вызов тула mcp__telegram__* (сам тул
                                                                    ничего не делает — действие выполняет
                                                                    бот); карточка для него не рисуется
+    Служебные вызовы (SERVICE_TOOLS: ToolSearch, TodoWrite…) карточек не имеют.
     Bash-вызов ровно "true" — разделитель сообщений: текст до него уходит отдельным сообщением
     (flush_pending), а карточка не показывается ни для start, ни для done.
     Регистрирует процесс под proc_key в running_procs, чтобы его можно было прервать
@@ -157,6 +162,8 @@ def run_claude_streaming(cmd, on_event=None, proc_key=None, extra_env=None, abor
                         if on_event:
                             on_event("tg_action", {"name": tname, "input": tinput})
                     elif tname == "Bash" and str(tinput.get("command", "")).strip() == "true":
+                        silent_ids.add(block.get("id"))
+                    elif tname in SERVICE_TOOLS:
                         silent_ids.add(block.get("id"))
                     elif on_event:
                         label, full = cardview.format_tool_use(tname, tinput)
