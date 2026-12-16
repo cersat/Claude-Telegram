@@ -2,6 +2,7 @@
 
 import time
 import threading
+import json
 import requests
 import os
 import re
@@ -165,6 +166,20 @@ def _dice_note(dice):
     mean = meaning(value) if isinstance(value, int) else ""
     return (f"[Системное уведомление] Пользователь бросил {name} {emoji}: выпало {value}{of}{mean}. "
             f"Значение определил сам Telegram. Отреагируй по ситуации.")
+
+
+def _save_unknown_message(msg, fields):
+    """Сохраняет сообщение неподдерживаемого типа целиком (JSON) в inbox, возвращает путь или None."""
+    try:
+        ts = core.now_local().strftime("%Y%m%d_%H%M%S")
+        name = f"msg_{'_'.join(fields)[:40]}_{ts}_{msg.get('message_id', 0)}.json"
+        path = os.path.join(consts.INBOX_DIR, name)
+        with open(path, "w") as f:
+            json.dump(msg, f, ensure_ascii=False, indent=2)
+        return path
+    except Exception as e:
+        print(f"[unknown msg] не удалось сохранить: {type(e).__name__}: {e}")
+        return None
 
 
 def handle_message(msg):
@@ -584,23 +599,31 @@ def handle_message(msg):
         threading.Thread(target=run_claude_photo, daemon=True).start()
         return
 
-    # Неизвестный тип — определяем и сообщаем Claude
-    known_types = {"text", "photo", "document", "video", "audio", "voice", "video_note", "sticker", "animation", "caption"}
-    unknown_fields = [
-        k for k in msg.keys()
-        if k not in {"message_id", "from", "chat", "date", "reply_to_message",
-                     "text", "photo", "document", "caption", "entities",
-                     "media_group_id", "forward_from", "forward_date",
-                     "forward_from_chat", "forward_from_message_id", "forward_origin",
-                     "reply_markup", "via_bot", "video", "audio", "voice",
-                     "video_note", "sticker", "animation", "message_thread_id",
-                     "is_topic_message"}
-    ]
-    if not text and not photo and not document and not video and not audio and not voice and not video_note and not sticker and not animation and unknown_fields:
+    # Неизвестный тип (геолокация, контакт, место, игра, счёт, история, платное медиа, чек-лист, розыгрыш, подарок и т.д.):
+    # бот такое не разбирает — сохраняем сообщение целиком в JSON и сообщаем Claude тип и путь к файлу
+    handled_fields = {"message_id", "from", "chat", "date", "reply_to_message", "text", "photo", "document", "caption",
+                      "entities", "caption_entities", "media_group_id", "forward_from", "forward_date",
+                      "forward_from_chat", "forward_from_message_id", "forward_origin", "forward_signature",
+                      "forward_sender_name", "reply_markup", "via_bot", "video", "audio", "voice", "video_note",
+                      "sticker", "animation", "dice", "poll", "message_thread_id", "is_topic_message",
+                      "has_media_spoiler", "show_caption_above_media", "link_preview_options", "author_signature",
+                      "sender_chat", "edit_date", "is_automatic_forward", "external_reply", "quote", "sender_boost_count",
+                      "business_connection_id", "sender_business_bot", "is_from_offline", "effect_id"}
+    unknown_fields = [k for k in msg.keys() if k not in handled_fields]
+    # original_text, а не text: в группах к text уже дописаны системные пометки, и он не бывает пустым
+    if (not original_text and not photo and not document and not video and not audio and not voice
+            and not video_note and not sticker and not animation and unknown_fields):
         msg_types = ", ".join(f"`{f}`" for f in unknown_fields)
-        notify = f"[Системное уведомление] Пользователь прислал сообщение неизвестного типа: {msg_types}. Ответь пользователю, что ты получил сообщение такого типа, но пока не умеешь его обрабатывать."
+        json_path = _save_unknown_message(msg, unknown_fields)
+        where = f"Полное содержимое сообщения лежит в JSON-файле `{json_path}` — прочитай его, если нужно." if json_path \
+            else "Сохранить содержимое в файл не удалось."
+        notify = (f"[Системное уведомление] Пользователь прислал сообщение, которое бот не умеет разбирать. "
+                  f"Тип (поля Bot API): {msg_types}. {where}")
         def run_unknown(_cid=tgt_chat_id, _tid=tgt_thread_id, _kb=reply_kb, _topic=topic_id):
-            claude_run.run_claude_turn(notify, chat_id=_cid, thread_id=_tid, topic_id=_topic, reply_markup=_kb)
+            claude_run.run_claude_turn(notify, chat_id=_cid, thread_id=_tid, topic_id=_topic, reply_markup=_kb,
+                                       telegram_reply_to=tgt_reply_to, react_chat_id=source_chat_id, react_msg_id=incoming_msg_id,
+                                       save_user_history=f"[сообщение неизвестного типа: {', '.join(unknown_fields)}]",
+                                       history_topic=_topic)
         threading.Thread(target=run_unknown, daemon=True).start()
         return
 
