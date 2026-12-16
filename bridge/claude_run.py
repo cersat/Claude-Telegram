@@ -17,7 +17,7 @@ DO_NOTHING_SENTINEL = "__do_nothing__"   # run_claude_streaming вернул э�
 AUTH_FAILED = "__auth_failed__"  # run_claude_turn вернул это, если ход не состоялся из-за ошибки входа
 
 
-def permission_flags():
+def permission_flags(topic_id=None):
     """Флаги прав для claude -p по настройке «permissions» (⚙️ Настройки), читается при каждом запуске.
     allow_all — --dangerously-skip-permissions (разрешено всё, как раньше).
     ask — всё, чего нет в CLAUDE_ALLOWED_TOOLS, Claude отдаёт тулу mcp__perm__approve, а тот спрашивает владельца
@@ -26,7 +26,7 @@ def permission_flags():
     from bridge import mcpguard
     # Автопамять Claude Code выключена: вся память — через коннектор memory (иначе две системы пишут в одни файлы)
     mcp = [*mcpguard.config_flags(), "--settings", '{"autoMemoryEnabled": false, "attribution": {"commit": "", "pr": ""}}']   # свои MCP-серверы бота в каждый запуск, независимо от регистрации в ~/.claude.json
-    if storage.load_settings().get("permissions", "allow_all") != "ask":
+    if storage.load_settings(topic_id=topic_id).get("permissions", "allow_all") != "ask":
         return ["--dangerously-skip-permissions", *mcp]
     return ["--setting-sources", "project,local", *mcp,
             "--permission-prompt-tool", "mcp__perm__approve",
@@ -260,7 +260,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             storage.save_topic_sessions(sessions)
 
     try:
-        model = model or storage.load_settings().get("model", "sonnet")
+        model = model or storage.load_settings(topic_id=topic_id, chat_id=chat_id).get("model", "sonnet")
         stream_flags = ["--output-format", "stream-json", "--verbose"]
 
         if use_resume and session_id:
@@ -272,7 +272,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
                 prompt_text = f"Пользователь [{now}]: {effective_message}"
             prompt_text = prompting.prompt_update_note(topic_id) + prompt_text
             cmd = [
-                consts.CLAUDE_BIN, *permission_flags(),
+                consts.CLAUDE_BIN, *permission_flags(topic_id),
                 "--model", model, *stream_flags,
                 "--resume", session_id,
                 "-p", prompt_text
@@ -282,7 +282,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             prompt = prompting.build_prompt(effective_message, reply_to=reply_to, topic_id=topic_id, current_msg_id=current_msg_id, include_system=False)
             if session_id:
                 cmd = [
-                    consts.CLAUDE_BIN, *permission_flags(),
+                    consts.CLAUDE_BIN, *permission_flags(topic_id),
                     "--system-prompt", prompting.system_append(),
                     "--model", model, *stream_flags,
                     "--session-id", session_id,
@@ -290,7 +290,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
                 ]
             else:
                 cmd = [
-                    consts.CLAUDE_BIN, *permission_flags(),
+                    consts.CLAUDE_BIN, *permission_flags(topic_id),
                     "--system-prompt", prompting.system_append(),
                     "--model", model, *stream_flags,
                     "-p", prompt
@@ -309,7 +309,7 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
             storage.save_topic_sessions(sessions)
             prompt = prompting.build_prompt(effective_message, reply_to=reply_to, topic_id=topic_id, current_msg_id=current_msg_id, include_system=False)
             cmd = [
-                consts.CLAUDE_BIN, *permission_flags(),
+                consts.CLAUDE_BIN, *permission_flags(topic_id),
                 "--system-prompt", prompting.system_append(),
                 "--model", model, *stream_flags,
                 "--session-id", new_sid,
@@ -328,14 +328,10 @@ def ask_claude(user_message, image_path=None, reply_to=None, on_event=None, topi
 
 
 def chat_thread_to_topic_id(chat_id, thread_id):
-    """Единообразно превращает (chat_id, thread_id) в topic_id для истории/сессий —
-    та же схема, что использует handle_message при разборе входящих сообщений."""
-    if chat_id == GROUP_CHAT_ID:
-        return f"group_{thread_id}" if thread_id else "group_general"
-    if chat_id is None:
-        return None
-    # Личка — «отдельная тема» (своя сессия --resume и история); любой другой чат — тоже своя
-    return "dm" if chat_id > 0 else f"chat_{abs(chat_id)}"
+    """Единообразно превращает (chat_id, thread_id) в topic_id для истории/сессий/настроек —
+    та же схема, что использует handle_message при разборе входящих сообщений (см. storage.topic_id_for:
+    главная группа, дополнительные группы, личка)."""
+    return storage.topic_id_for(chat_id, thread_id)
 
 
 def trigger_restart(chat_id, thread_id, prompt=""):
@@ -382,8 +378,9 @@ def _run_claude_turn(prompt, chat_id=None, thread_id=None, topic_id=None,
                                        chat_id=_cid, thread_id=thread_id, attach_keyboard=False)
     turn_state = {"reacted": False, "texts": []}
     react_target = (react_chat_id, react_msg_id) if react_chat_id and react_msg_id else None
+    show_cards = storage.load_settings(topic_id=topic_id, chat_id=_cid).get("show_cards", True)
     on_event, clear_placeholder, mark_stopped = cardview.make_stream_handler(
-        _cid, thread_id, placeholder_id, react_target=react_target, turn_state=turn_state)
+        _cid, thread_id, placeholder_id, react_target=react_target, turn_state=turn_state, show_cards=show_cards)
 
     t0 = time.time()
     with topic_lock, tgapi.chat_action(_cid, thread_id, "typing"):  # «печатает…» на время хода; плейсхолдер ⏳ остаётся

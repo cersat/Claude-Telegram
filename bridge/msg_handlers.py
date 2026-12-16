@@ -11,14 +11,14 @@ from bridge import authlogin, chessgame, claude_run, consts, core, keyboards, md
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
 
-def _remember_topic_name(thread_id, name):
-    """Запоминает (или обновляет) название темы в topics.json, если оно изменилось."""
+def _remember_topic_name(thread_id, name, chat_id=None):
+    """Запоминает (или обновляет) название темы группы в topics.json, если оно изменилось."""
     if not thread_id or not name:
         return
-    topics = storage.load_topics()
+    topics = storage.load_topics(chat_id)
     if topics.get(str(thread_id)) != name:
         topics[str(thread_id)] = name
-        storage.save_topics(topics)
+        storage.save_topics(topics, chat_id)
 
 
 def _saved(word, dest):
@@ -57,12 +57,12 @@ def handle_forum_topic_created(msg):
     chat_id = chat.get("id")
     thread_id = msg.get("message_id")  # message_id сервисного сообщения = thread_id темы
 
-    if chat_id != GROUP_CHAT_ID or not thread_id:
+    if not storage.is_allowed_group(chat_id) or not thread_id:
         return
 
-    _remember_topic_name(thread_id, topic_name)
+    _remember_topic_name(thread_id, topic_name, chat_id)
 
-    topic_id = f"group_{thread_id}"
+    topic_id = storage.topic_id_for(chat_id, thread_id)
     hfile = storage.get_history_file(topic_id)
     if consts.HISTORY_FROM_TELEGRAM:
         print(f"[TOPIC_CREATED] Тема «{topic_name}» (thread_id={thread_id}): история берётся из Telegram")
@@ -78,7 +78,7 @@ def handle_forum_topic_created(msg):
     ts = core.now_local().strftime("%d.%m.%Y %H:%M")
     tgapi.send_message(
         f"🗂 Тема *{topic_name}* создана. История разговора начата.",
-        chat_id=GROUP_CHAT_ID,
+        chat_id=chat_id,
         thread_id=thread_id
     )
 
@@ -91,7 +91,7 @@ def handle_edited_message(msg):
     from_id = msg.get("from", {}).get("id")
     source_chat = msg.get("chat", {})
     source_chat_id = source_chat.get("id")
-    if from_id != ALLOWED_USER_ID and source_chat_id != GROUP_CHAT_ID:
+    if from_id != ALLOWED_USER_ID and not storage.is_allowed_group(source_chat_id):
         return
 
     msg_thread_id = msg.get("message_thread_id")
@@ -99,8 +99,8 @@ def handle_edited_message(msg):
     if not edited_msg_id:
         return
 
-    if source_chat_id == GROUP_CHAT_ID:
-        topic_id = f"group_{msg_thread_id}" if msg_thread_id else "group_general"
+    if storage.is_allowed_group(source_chat_id):
+        topic_id = storage.topic_id_for(source_chat_id, msg_thread_id)
     else:
         topic_id = claude_run.chat_thread_to_topic_id(source_chat_id, None)
     key = str(topic_id)
@@ -155,8 +155,9 @@ def handle_message(msg):
 
     # Переименование темы — единственный способ узнать её новое название (Bot API не отдаёт имя темы по id)
     if "forum_topic_edited" in msg:
-        if msg.get("chat", {}).get("id") == GROUP_CHAT_ID:
-            _remember_topic_name(msg.get("message_thread_id"), msg["forum_topic_edited"].get("name"))
+        _ch = msg.get("chat", {}).get("id")
+        if storage.is_allowed_group(_ch):
+            _remember_topic_name(msg.get("message_thread_id"), msg["forum_topic_edited"].get("name"), _ch)
         return
 
     # Пропускаем сервисные уведомления (закреп, вступление, выход и т.д.)
@@ -179,14 +180,28 @@ def handle_message(msg):
 
     # Разрешаем сообщения от всех в групповом чате,
     # но в личке — только от владельца
-    if from_id != ALLOWED_USER_ID and source_chat_id_early != GROUP_CHAT_ID:
+    if from_id != ALLOWED_USER_ID and not storage.is_allowed_group(source_chat_id_early):
+        return
+
+    # /allow_group и /deny_group: владелец разрешает/запрещает боту работать в той группе, где написал команду
+    _cmd0 = (msg.get("text") or "").strip().split("@")[0].split()[0].lower() if (msg.get("text") or "").strip() else ""
+    if (_cmd0 in ("/allow_group", "/deny_group") and from_id == ALLOWED_USER_ID
+            and source_chat_early.get("type") in ("group", "supergroup") and source_chat_id_early != GROUP_CHAT_ID):
+        _thr = msg.get("message_thread_id")
+        if _cmd0 == "/allow_group":
+            _ok = storage.add_extra_group(source_chat_id_early)
+            _reply = ("✅ Группа добавлена: теперь я отвечаю здесь всем участникам. У группы свои настройки "
+                      "(⚙️ Настройки; права по умолчанию — «спрашивать»)." if _ok else "Эта группа уже разрешена.")
+        else:
+            _reply = "✅ Группа убрана, больше не отвечаю здесь." if storage.remove_extra_group(source_chat_id_early) else "Эта группа не была добавлена."
+        tgapi.send_single(_reply, chat_id=source_chat_id_early, thread_id=_thr, reply_to=msg.get("message_id"), attach_keyboard=False)
         return
 
     # Сообщение в теме обычно «отвечает» на служебное сообщение создания темы — из него берём название
     # (так узнаются темы, созданные до того, как бот начал запоминать названия)
     _topic_start = msg.get("reply_to_message") or {}
-    if source_chat_id_early == GROUP_CHAT_ID and "forum_topic_created" in _topic_start:
-        _remember_topic_name(_topic_start.get("message_id"), _topic_start["forum_topic_created"].get("name"))
+    if storage.is_allowed_group(source_chat_id_early) and "forum_topic_created" in _topic_start:
+        _remember_topic_name(_topic_start.get("message_id"), _topic_start["forum_topic_created"].get("name"), source_chat_id_early)
 
     # Отслеживаем входящее сообщение для очистки чата
     if "message_id" in msg:
@@ -213,10 +228,10 @@ def handle_message(msg):
     incoming_msg_id = msg.get("message_id")  # ID входящего сообщения для reply
 
     # Определяем цель ответа и topic_id для истории
-    if source_chat_id == GROUP_CHAT_ID:
-        tgt_chat_id = GROUP_CHAT_ID
+    if storage.is_allowed_group(source_chat_id):
+        tgt_chat_id = source_chat_id
         tgt_thread_id = msg_thread_id  # None = общая тема
-        topic_id = f"group_{msg_thread_id}" if msg_thread_id else "group_general"
+        topic_id = storage.topic_id_for(source_chat_id, msg_thread_id)
         reply_kb = keyboards.get_main_keyboard(topic_id=topic_id, selective=True) if from_id == ALLOWED_USER_ID else None
         tgt_reply_to = incoming_msg_id
     else:
@@ -259,6 +274,9 @@ def handle_message(msg):
         if shared.pending_create_topic:
             cancelled.append("создание темы")
             shared.pending_create_topic = None
+        if shared.pending_add_group:
+            cancelled.append("добавление группы")
+            shared.pending_add_group = None
         if authlogin.cancel():
             cancelled.append("вход в Claude")
         reply = f"❌ Отменено: {', '.join(cancelled)}." if cancelled else "Нечего отменять — нет ожидающего ввода."
@@ -287,7 +305,7 @@ def handle_message(msg):
         threading.Thread(target=run_gemma_cmd, daemon=True).start()
         return
 
-    cfg = storage.load_settings()
+    cfg = storage.load_settings(topic_id=topic_id)
     # «Запрещать участникам менять настройки бота»: нажатие кнопки нижней панели текстом — отказ всем, кроме владельца
     if (from_id != ALLOWED_USER_ID and cfg.get("owner_only_settings", True)
             and original_text.strip() in keyboards.MAIN_BUTTON_TEXTS):
@@ -297,10 +315,10 @@ def handle_message(msg):
 
     # «Работать только по упоминанию»: в группе Claude запускается лишь для сообщений с обращением к нему.
     # Кнопки нижней панели, /команды и ожидаемый ввод владельца (память, напоминание, тема) обрабатываются как обычно.
-    if cfg.get("mention_only") and source_chat_id == GROUP_CHAT_ID:
+    if cfg.get("mention_only") and storage.is_allowed_group(source_chat_id):
         in_flow = from_id == ALLOWED_USER_ID and any((
             shared.pending_memory_add, shared.pending_memory_edit, shared.pending_memory_append,
-            shared.pending_reminder, shared.pending_create_topic))
+            shared.pending_reminder, shared.pending_create_topic, shared.pending_add_group))
         is_ui = original_text.strip() in keyboards.MAIN_BUTTON_TEXTS or original_text.startswith("/")
         if not (in_flow or is_ui):
             if _is_addressed(msg, original_text or caption):
@@ -321,7 +339,7 @@ def handle_message(msg):
         sender_fname = sender_info.get("first_name", "")
         sender_display = f"@{sender_uname}" if sender_uname else sender_fname or f"id:{from_id}"
         if msg_thread_id:
-            topics = storage.load_topics()
+            topics = storage.load_topics(source_chat_id)
             topic_name = topics.get(str(msg_thread_id), str(msg_thread_id))
             thread_info = f", тема: «{topic_name}»"
         else:
@@ -565,6 +583,25 @@ def handle_message(msg):
         )
         return
 
+    # Ожидаем chat_id новой разрешённой группы (⚙️ Настройки → ➕ Добавить группу)
+    if shared.pending_add_group and from_id == ALLOWED_USER_ID:
+        shared.pending_add_group = None
+        _raw = original_text.strip()
+        try:
+            _gid = int(_raw)
+            _info = requests.get(f"{core.API}/getChat", params={"chat_id": _gid}, timeout=10).json()
+        except Exception:
+            _gid, _info = None, {}
+        if not _info.get("ok") or _info["result"].get("type") not in ("group", "supergroup"):
+            _reply = "❌ Не нашёл такую группу: пришли chat_id вида `-100…` (я должен быть в группе) или отправь `/allow_group` в самой группе."
+        elif _gid == GROUP_CHAT_ID:
+            _reply = "Это главная группа — она уже разрешена."
+        else:
+            _reply = (f"✅ Группа «{_info['result'].get('title', _gid)}» добавлена." if storage.add_extra_group(_gid)
+                      else "Эта группа уже разрешена.")
+        tgapi.send_message(_reply, reply_kb, chat_id=tgt_chat_id, thread_id=tgt_thread_id, reply_to=tgt_reply_to)
+        return
+
     # Если ожидаем ввод для редактирования записи памяти
     if shared.pending_memory_edit:
         if from_id != ALLOWED_USER_ID:
@@ -656,7 +693,7 @@ def handle_message(msg):
             tgapi.send_message("❌ Название не может быть пустым.", reply_kb, chat_id=tgt_chat_id, thread_id=tgt_thread_id)
             return
         resp = requests.post(f"{core.API}/createForumTopic", json={
-            "chat_id": GROUP_CHAT_ID,
+            "chat_id": tgt_chat_id if storage.is_allowed_group(tgt_chat_id) else GROUP_CHAT_ID,
             "name": topic_name,
         })
         if resp.ok and resp.json().get("ok"):
@@ -796,7 +833,7 @@ def handle_message(msg):
 
     if original_text == "⚙️ Настройки":
         menu_key = (tgt_chat_id, tgt_thread_id)
-        settings_text = keyboards.get_settings_text()
+        settings_text = keyboards.get_settings_text(tgt_chat_id)
         existing = shared.settings_msg_ids.get(menu_key)
         if existing:
             r = requests.post(f"{core.API}/editMessageText", json={
@@ -804,12 +841,12 @@ def handle_message(msg):
                 "message_id": existing,
                 "text": mdfmt.markdown_to_html(settings_text),
                 "parse_mode": "HTML",
-                "reply_markup": keyboards.get_settings_inline()
+                "reply_markup": keyboards.get_settings_inline(tgt_chat_id)
             })
             if not r.json().get("ok"):
-                shared.settings_msg_ids[menu_key] = tgapi.send_single(settings_text, keyboards.get_settings_inline(), chat_id=tgt_chat_id, thread_id=tgt_thread_id)
+                shared.settings_msg_ids[menu_key] = tgapi.send_single(settings_text, keyboards.get_settings_inline(tgt_chat_id), chat_id=tgt_chat_id, thread_id=tgt_thread_id)
         else:
-            shared.settings_msg_ids[menu_key] = tgapi.send_single(settings_text, keyboards.get_settings_inline(), chat_id=tgt_chat_id, thread_id=tgt_thread_id)
+            shared.settings_msg_ids[menu_key] = tgapi.send_single(settings_text, keyboards.get_settings_inline(tgt_chat_id), chat_id=tgt_chat_id, thread_id=tgt_thread_id)
         return
 
     if storage.get_bot_mode(topic_id) == "shell":

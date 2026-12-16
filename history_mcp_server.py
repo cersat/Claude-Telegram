@@ -15,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 
 BRIDGE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BRIDGE_DIR)
-from bridge import consts, tghistory
+from bridge import consts, tghistory, storage
 TOPIC_HISTORY_DIR = os.path.join(BRIDGE_DIR, "topic_histories")
 TOPICS_FILE = os.path.join(BRIDGE_DIR, "topics.json")
 
@@ -25,9 +25,9 @@ history_list — какие темы есть (названия), history_read �
 
 
 def _load_topics():
+    """Темы группы текущего запуска: {thread_id: название}."""
     try:
-        with open(TOPICS_FILE) as f:
-            return json.load(f)
+        return storage.load_topics(_scope_chat())
     except Exception:
         return {}
 
@@ -111,30 +111,43 @@ def _history_read_disk(topic: str, limit: int = 50) -> str:
 
 
 
+def _scope_chat():
+    """Группа, в чьих рамках идёт этот запуск Claude (BOT_CHAT_ID): читать можно только темы своей группы;
+    личка с владельцем относится к главной группе. Без переменной — главная группа."""
+    try:
+        cid = int(os.environ.get("BOT_CHAT_ID", ""))
+    except ValueError:
+        cid = None
+    return storage.settings_chat(chat_id=cid)
+
+
 def _resolve_telegram_topic(topic):
-    """Имя/номер/'general'/'лс' → topic_id бота ('group_1978', 'group_general', 'dm') или None."""
+    """Имя/номер/'general'/'лс' → topic_id бота ('group_1978', 'g123_7', 'group_general', 'dm') в рамках своей группы
+    или None. Личка (dm) — только у главной группы; General и ЛС доступны для выбора, даже если тем в группе нет."""
+    chat = _scope_chat()
+    main = chat == storage._main_chat()
     t = topic.strip()
     low = t.lower()
     if low in ("general", "общий", "главная", "группа"):
-        return "group_general"
+        return storage.topic_id_for(chat, None)
     if low in ("dm", "лс", "личка", "личные сообщения"):
-        return "dm"
-    if t.startswith("group_"):
-        return t
+        return "dm" if main else None
+    parsed = storage.parse_topic_id(t) if not t.isdigit() else None
+    if parsed is not None:                       # topic_id целиком ('group_1978', 'g123_7'): только своей группы
+        return t if parsed[0] == chat else None
     if t.isdigit():
-        return f"group_{t}"
+        return storage.topic_id_for(chat, int(t))
     for thread_id, name in _load_topics().items():
         if name.lower() == low:
-            return f"group_{thread_id}"
+            return storage.topic_id_for(chat, int(thread_id))
     if low.startswith("тема №") and low[len("тема №"):].strip().isdigit():
-        return f"group_{low[len('тема №'):].strip()}"
+        return storage.topic_id_for(chat, int(low[len("тема №"):].strip()))
     return None
 
 
 def _closed_topics():
     try:
-        with open(consts.SETTINGS_FILE) as f:
-            return set(json.load(f).get("closed_topics", []))
+        return set(storage.load_settings(chat_id=_scope_chat()).get("closed_topics", []))
     except Exception:
         return set()
 
@@ -153,14 +166,15 @@ def history_list() -> str:
         return _history_list_disk()
     lines = []
     closed = _closed_topics()
+    chat = _scope_chat()
+    lock = lambda tid: " 🔒 закрыта владельцем" if tid in closed else ""
     for thread_id, name in _load_topics().items():
-        n = len(tghistory.index(f"group_{thread_id}"))
-        lock = " 🔒 закрыта владельцем" if f"group_{thread_id}" in closed else ""
-        lines.append(f"{name} — тема №{thread_id}, сообщений в индексе: {n}{lock}")
-    lines.append(f"General — сообщений в индексе: {len(tghistory.index('group_general'))}"
-                 + (" 🔒 закрыта владельцем" if "group_general" in closed else ""))
-    lines.append(f"Личные сообщения (ЛС) — сообщений в индексе: {len(tghistory.index('dm'))}"
-                 + (" 🔒 закрыта владельцем" if "dm" in closed else ""))
+        tid = storage.topic_id_for(chat, int(thread_id))
+        lines.append(f"{name} — тема №{thread_id}, сообщений в индексе: {len(tghistory.index(tid))}{lock(tid)}")
+    gen = storage.topic_id_for(chat, None)
+    lines.append(f"General — сообщений в индексе: {len(tghistory.index(gen))}{lock(gen)}")
+    if chat == storage._main_chat():
+        lines.append(f"Личные сообщения (ЛС) — сообщений в индексе: {len(tghistory.index('dm'))}{lock('dm')}")
     return "\n".join(lines)
 
 
@@ -171,7 +185,7 @@ def history_read(topic: str, limit: int = 50) -> str:
     topic_id = _resolve_telegram_topic(topic) if consts.HISTORY_FROM_TELEGRAM else _resolve_topic_id(topic)
     if topic_id is None:
         return f"Тема {topic!r} не найдена. Используй history_list чтобы посмотреть доступные."
-    if topic_id in _closed_topics() or topic_id.replace("group_", "", 1) in {c.replace("group_", "", 1) for c in _closed_topics()}:
+    if topic_id in _closed_topics():
         return _closed_msg(topic)
     if not consts.HISTORY_FROM_TELEGRAM:
         return _history_read_disk(topic, limit)

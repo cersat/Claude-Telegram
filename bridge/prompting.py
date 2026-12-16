@@ -190,7 +190,7 @@ def _format_history_line(line, compact=False):
 
 def build_prompt(user_message, reply_to=None, topic_id=None, current_msg_id=None, include_system=True):
     """include_system=False — инструкции бота уходят отдельно через --append-system-prompt (system_append())."""
-    s = storage.load_settings()
+    s = storage.load_settings(topic_id=topic_id)
     history = storage.load_history(topic_id=topic_id, exclude_id=current_msg_id)
     style_note = "\nОтвечай подробно, с объяснениями." if s["style"] == "detailed" else ""
     parts = [(SYSTEM_PROMPT if include_system else "") + style_note, ""]

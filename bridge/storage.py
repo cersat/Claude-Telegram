@@ -1,6 +1,7 @@
 """Хранилище: настройки, режимы тем, топики/сессии, история, offset."""
 
 import os
+import re
 import json
 from bridge import consts, core
 
@@ -15,16 +16,113 @@ def notify_claude_inbox(message: str):
     except Exception as e:
         print(f"[notify_claude_inbox] Ошибка: {e}")
 
-def load_topics():
-    """Загружает маппинг thread_id -> название темы."""
+# ── Группы: главная (GROUP_CHAT_ID) + дополнительные разрешённые (allowed_groups.json) ──
+# topic_id: главная группа — "group_<тема>" / "group_general", личка с владельцем — "dm" (считается темой главной группы);
+# дополнительная группа — "g<abs(chat_id)>_<тема>" / "g<abs(chat_id)>_general". Все настройки хранятся по группам.
+
+def _main_chat():
+    from secrets_local import GROUP_CHAT_ID
+    return GROUP_CHAT_ID
+
+
+def extra_groups():
+    """Список chat_id дополнительных разрешённых групп."""
+    try:
+        with open(consts.ALLOWED_GROUPS_FILE) as f:
+            return [int(x) for x in json.load(f)]
+    except Exception:
+        return []
+
+
+def _save_extra_groups(lst):
+    with open(consts.ALLOWED_GROUPS_FILE, "w") as f:
+        json.dump(lst, f)
+
+
+def add_extra_group(chat_id):
+    lst = extra_groups()
+    if chat_id != _main_chat() and chat_id not in lst:
+        lst.append(int(chat_id))
+        _save_extra_groups(lst)
+        return True
+    return False
+
+
+def remove_extra_group(chat_id):
+    lst = extra_groups()
+    if chat_id in lst:
+        lst.remove(chat_id)
+        _save_extra_groups(lst)
+        return True
+    return False
+
+
+def is_allowed_group(chat_id):
+    return chat_id is not None and (chat_id == _main_chat() or chat_id in extra_groups())
+
+
+def topic_id_for(chat_id, thread_id):
+    """(chat_id, thread_id) → topic_id для истории/сессий/настроек."""
+    main = _main_chat()
+    if chat_id == main:
+        return f"group_{thread_id}" if thread_id else "group_general"
+    if chat_id in extra_groups():
+        return f"g{abs(chat_id)}_{thread_id}" if thread_id else f"g{abs(chat_id)}_general"
+    if chat_id is None:
+        return None
+    return "dm" if chat_id > 0 else f"chat_{abs(chat_id)}"
+
+
+def parse_topic_id(topic_id):
+    """topic_id → (chat_id, thread_id или None) для тем групп; 'dm' → None (там чат владельца), иное → None."""
+    t = str(topic_id)
+    m = re.match(r"^g(\d+)_(general|\d+)$", t)
+    if m:
+        return -int(m.group(1)), (None if m.group(2) == "general" else int(m.group(2)))
+    if t == "group_general":
+        return _main_chat(), None
+    if t.startswith("group_") and t[6:].isdigit():
+        return _main_chat(), int(t[6:])
+    return None
+
+
+def chat_for_topic(topic_id):
+    """К какой группе относится тема (для настроек и области чтения истории): личка и неизвестное — главная."""
+    parsed = parse_topic_id(topic_id) if topic_id is not None else None
+    return parsed[0] if parsed else _main_chat()
+
+
+def settings_chat(topic_id=None, chat_id=None):
+    """Чья группа определяет настройки: по chat_id (личка/чужой чат → главная) или по topic_id."""
+    if chat_id is not None:
+        return chat_id if is_allowed_group(chat_id) else _main_chat()
+    return chat_for_topic(topic_id)
+
+
+def load_topics(chat_id=None):
+    """Загружает маппинг thread_id -> название темы для группы (по умолчанию главной)."""
+    data = {}
     if os.path.exists(consts.TOPICS_FILE):
         with open(consts.TOPICS_FILE) as f:
-            return json.load(f)
-    return {}
+            data = json.load(f)
+    if chat_id is None or chat_id == _main_chat():
+        return {k: v for k, v in data.items() if ":" not in k}
+    prefix = f"{chat_id}:"
+    return {k[len(prefix):]: v for k, v in data.items() if k.startswith(prefix)}
 
-def save_topics(topics):
+def save_topics(topics, chat_id=None):
+    data = {}
+    if os.path.exists(consts.TOPICS_FILE):
+        with open(consts.TOPICS_FILE) as f:
+            data = json.load(f)
+    if chat_id is None or chat_id == _main_chat():
+        data = {**{k: v for k, v in data.items() if ":" in k}, **topics}
+    else:
+        prefix = f"{chat_id}:"
+        data = {**{k: v for k, v in data.items() if not k.startswith(prefix)},
+                **{f"{prefix}{k}": v for k, v in topics.items()}}
     with open(consts.TOPICS_FILE, "w") as f:
-        json.dump(topics, f, ensure_ascii=False, indent=2)
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 def load_topic_sessions():
     try:
@@ -62,17 +160,44 @@ DEFAULT_SETTINGS = {
     # «Запрещать участникам менять настройки бота»: кнопки настроек/инфо/памяти/напоминаний и т.п. отвечают отказом
     # всем, кроме владельца бота (ALLOWED_USER_ID). По умолчанию вкл.
     "owner_only_settings": True,
+    # «Показывать карточки»: карточки вызовов инструментов (💻 Bash, 📖 Read…) в чате. Выкл — только тексты и файлы.
+    "show_cards": True,
 }
 
-def load_settings():
-    try:
-        return {**DEFAULT_SETTINGS, **json.load(open(consts.SETTINGS_FILE))}
-    except:
-        return dict(DEFAULT_SETTINGS)
+# Дополнительные группы стартуют осторожнее главной: действия Claude согласуются с владельцем
+EXTRA_GROUP_DEFAULTS = {"permissions": "ask"}
 
-def save_settings(s):
+
+def _read_settings_file():
+    try:
+        with open(consts.SETTINGS_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def load_settings(topic_id=None, chat_id=None):
+    """Настройки группы: главной (верхний уровень settings.json; к ней же относятся личка и неизвестные чаты) или
+    дополнительной (settings.json → "groups" → chat_id). Без аргументов — главная группа."""
+    cid = settings_chat(topic_id, chat_id)
+    data = _read_settings_file()
+    if cid == _main_chat():
+        return {**DEFAULT_SETTINGS, **{k: v for k, v in data.items() if k != "groups"}}
+    return {**DEFAULT_SETTINGS, **EXTRA_GROUP_DEFAULTS, **(data.get("groups") or {}).get(str(cid), {})}
+
+
+def save_settings(s, topic_id=None, chat_id=None):
+    cid = settings_chat(topic_id, chat_id)
+    data = _read_settings_file()
+    if cid == _main_chat():
+        data = {**{k: v for k, v in s.items() if k != "groups"}, "groups": data.get("groups") or {}}
+        if not data["groups"]:
+            data.pop("groups")
+    else:
+        data.setdefault("groups", {})[str(cid)] = {k: v for k, v in s.items() if k != "groups"}
     with open(consts.SETTINGS_FILE, "w") as f:
-        json.dump(s, f)
+        json.dump(data, f)
 
 bot_modes = {}  # topic_id -> "claude"/"passthrough"/"shell" — режим свой для каждой темы/ЛС
 

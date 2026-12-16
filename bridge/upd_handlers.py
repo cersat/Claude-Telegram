@@ -164,10 +164,8 @@ def handle_reaction(update):
     # Определяем тему/чат, в которых было отправлено сообщение с реакцией — иначе ответ
     # всегда уходил бы в General
     react_chat_id, react_thread_id = tgapi.message_chat_thread.get(msg_id, (None, None))
-    if react_chat_id == GROUP_CHAT_ID:
-        react_topic_id = f"group_{react_thread_id}" if react_thread_id else "group_general"
-    elif react_chat_id is not None:
-        react_topic_id = claude_run.chat_thread_to_topic_id(react_chat_id, None)  # личка / другой чат
+    if react_chat_id is not None:
+        react_topic_id = claude_run.chat_thread_to_topic_id(react_chat_id, react_thread_id)  # группа / личка / другой чат
     else:
         react_topic_id = "group_general"  # не нашли в кэше — считаем General
 

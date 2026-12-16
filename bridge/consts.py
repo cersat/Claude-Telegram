@@ -33,6 +33,7 @@ TOPIC_HISTORY_DIR = os.path.join(BRIDGE_DIR, "topic_histories")
 INBOX_FILE = os.path.join(BRIDGE_DIR, "inbox.txt")
 PENDING_FLAG = os.path.join(BRIDGE_DIR, "pending.flag")
 TOPICS_FILE = os.path.join(BRIDGE_DIR, "topics.json")
+ALLOWED_GROUPS_FILE = os.path.join(BRIDGE_DIR, "allowed_groups.json")   # дополнительные разрешённые группы (главная — GROUP_CHAT_ID)
 TOPIC_SESSIONS_FILE = os.path.join(BRIDGE_DIR, "topic_sessions.json")
 LAST_MSG_FILE = os.path.join(BRIDGE_DIR, "last_message_ids.json")
 MAX_HISTORY = 20

@@ -14,6 +14,8 @@ pending_reminder = None
 pending_reminder_data = {}
 # Состояние ожидания названия новой темы: None или True
 pending_create_topic = None
+# Ожидание chat_id новой разрешённой группы (⚙️ Настройки → ➕ Добавить группу): None или True
+pending_add_group = None
 shell_cwd = consts.HOME  # рабочая директория для командного режима
 # ID текущего сообщения с меню/инфо, отдельно на каждую тему/чат (chat_id, thread_id) —
 # раньше это были одиночные глобальные переменные, из-за чего нажатие кнопки в одной

@@ -297,16 +297,14 @@ def note(topic_id, msg_id):
 # ── соответствие topic_id бота ↔ (чат, тема) и служебное состояние ────────────
 
 def resolve(topic_id):
-    """'group_1978' → (chat_id, 1978); 'group_general' → (chat_id, None); 'dm' → (id владельца, None); остальное → None."""
-    from secrets_local import ALLOWED_USER_ID, GROUP_CHAT_ID
+    """'group_1978' → (chat_id, 1978); 'group_general' → (chat_id, None); 'g<id>_<тема>' — то же для дополнительной
+    группы; 'dm' → (id владельца, None); остальное → None."""
+    from secrets_local import ALLOWED_USER_ID
+    from bridge import storage
     t = str(topic_id)
     if t == "dm":
         return ALLOWED_USER_ID, None      # личный чат с владельцем: сообщения лежат в «ящике» самого бота, читаются по id
-    if t == "group_general":
-        return GROUP_CHAT_ID, None
-    if t.startswith("group_") and t[6:].isdigit():
-        return GROUP_CHAT_ID, int(t[6:])
-    return None
+    return storage.parse_topic_id(t)
 
 
 def _load_json(path):
@@ -421,17 +419,30 @@ def backfill_loop():
     from secrets_local import ALLOWED_USER_ID, GROUP_CHAT_ID
     if not consts.HISTORY_FROM_TELEGRAM:
         return
-    targets = [("_meta", GROUP_CHAT_ID, _topic_key), ("_meta_dm", ALLOWED_USER_ID, lambda m: "dm")]
+    from bridge import storage
+
+    def make_targets():
+        t = [("_meta", GROUP_CHAT_ID, _topic_key), ("_meta_dm", ALLOWED_USER_ID, lambda m: "dm")]
+        for g in storage.extra_groups():       # дополнительные группы (могут появиться в любой момент)
+            t.append((f"_meta_g{abs(g)}", g, lambda m, _g=g: storage.topic_id_for(_g, _topic_of(m))))
+        return t
+
     time.sleep(15)                       # дать боту стартовать
+    announced = False
     while True:
         try:
+            targets = make_targets()
             with _index_lock:
                 idx = _index_load()
                 metas = {k: idx.get(k, {}) for k, _, _ in targets}
             todo = [(k, cid, fn) for k, cid, fn in targets if not metas[k].get("done")]
             if not todo:
-                print("[tghistory] индекс сообщений построен (группа и ЛС)")
-                return
+                if not announced:
+                    print("[tghistory] индекс сообщений построен (группы и ЛС)")
+                    announced = True
+                time.sleep(60)           # новые разрешённые группы подхватываются без перезапуска
+                continue
+            announced = False
             meta_key, chat_id, key_fn = todo[0]
             nxt = metas[meta_key].get("next")
             if nxt is None:

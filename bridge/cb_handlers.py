@@ -93,8 +93,9 @@ def handle_callback(cq):
     if from_id != ALLOWED_USER_ID:
         # «Запрещать участникам менять настройки» (по умолчанию вкл): все кнопки — отказ. Выключено — участникам доступно
         # всё, кроме опасного: разрешения вызовов, питание, переключатели этих настроек и режим прав.
-        always_owner = data.startswith(("perm_", "power_", "settings_toggle_", "settings_perm_"))
-        if always_owner or storage.load_settings().get("owner_only_settings", True):
+        always_owner = data.startswith(("perm_", "power_", "settings_toggle_", "settings_perm_",
+                                        "settings_add_group", "settings_del_group_"))
+        if always_owner or storage.load_settings(chat_id=(cq.get("message") or {}).get("chat", {}).get("id")).get("owner_only_settings", True):
             requests.post(f"{core.API}/answerCallbackQuery", json={
                 "callback_query_id": cq["id"],
                 "text": "⛔ Только для владельца бота",
@@ -162,8 +163,8 @@ def handle_callback(cq):
         elif section == "power":
             shared.power_msg_ids[(cq_chat_id, cq_thread_id)] = tgapi.send_message("🔌 Управление питанием:", keyboards.POWER_INLINE, chat_id=cq_chat_id, thread_id=cq_thread_id)
         elif section == "settings":
-            settings_text = keyboards.get_settings_text()
-            shared.settings_msg_ids[(cq_chat_id, cq_thread_id)] = tgapi.send_single(settings_text, keyboards.get_settings_inline(), chat_id=cq_chat_id, thread_id=cq_thread_id)
+            settings_text = keyboards.get_settings_text(cq_chat_id)
+            shared.settings_msg_ids[(cq_chat_id, cq_thread_id)] = tgapi.send_single(settings_text, keyboards.get_settings_inline(cq_chat_id), chat_id=cq_chat_id, thread_id=cq_thread_id)
         elif section == "memory":
             def _send_picker(_cid=cq_chat_id, _tid=cq_thread_id):
                 tgapi.send_message("В какой файл писать?", memui.get_memory_pick_inline(), chat_id=_cid, thread_id=_tid)
@@ -543,7 +544,7 @@ def handle_callback(cq):
 
     if data.startswith("settings_") or data in ("style_brief", "style_detailed"):
         shared.settings_msg_ids[(cq_chat_id, cq_thread_id)] = msg_id
-        s = storage.load_settings()
+        s = storage.load_settings(chat_id=cq_chat_id)
         changed = True
 
         if data == "settings_noop":
@@ -552,7 +553,7 @@ def handle_callback(cq):
         elif data in ("settings_topics", "settings_back") or data.startswith("settings_tp_"):
             if data.startswith("settings_tp_"):
                 tid = data[len("settings_tp_"):]
-                if tid not in [t for t, _ in keyboards.all_history_topics()]:
+                if tid not in [t for t, _ in keyboards.all_history_topics(cq_chat_id)]:
                     tgapi.answer_callback(cq_id, "Неизвестная тема")
                     return
                 closed = list(s.get("closed_topics", []))
@@ -561,7 +562,7 @@ def handle_callback(cq):
                 else:
                     closed.append(tid)
                 s["closed_topics"] = closed
-                storage.save_settings(s)
+                storage.save_settings(s, chat_id=cq_chat_id)
                 tgapi.answer_callback(cq_id, "Закрыта 🔒" if tid in closed else "Открыта ✅")
             else:
                 tgapi.answer_callback(cq_id)
@@ -571,31 +572,53 @@ def handle_callback(cq):
                     "message_id": msg_id,
                     "text": mdfmt.markdown_to_html(keyboards.get_topics_text()),
                     "parse_mode": "HTML",
-                    "reply_markup": keyboards.get_topics_inline()
+                    "reply_markup": keyboards.get_topics_inline(cq_chat_id)
                 })
                 return
         elif data == "settings_toggle_mention":
             s["mention_only"] = not s.get("mention_only", False)
-            storage.save_settings(s)
+            storage.save_settings(s, chat_id=cq_chat_id)
             tgapi.answer_callback(cq_id, "Только по упоминанию: вкл" if s["mention_only"] else "Только по упоминанию: выкл")
         elif data == "settings_toggle_owner":
             s["owner_only_settings"] = not s.get("owner_only_settings", True)
-            storage.save_settings(s)
+            storage.save_settings(s, chat_id=cq_chat_id)
             tgapi.answer_callback(cq_id, "Настройки только владельцу: вкл" if s["owner_only_settings"] else "Настройки доступны участникам")
+        elif data == "settings_toggle_cards":
+            s["show_cards"] = not s.get("show_cards", True)
+            storage.save_settings(s, chat_id=cq_chat_id)
+            tgapi.answer_callback(cq_id, "Карточки инструментов: вкл" if s["show_cards"] else "Карточки инструментов: выкл")
+        elif data == "settings_add_group":
+            shared.pending_add_group = True
+            tgapi.answer_callback(cq_id)
+            tgapi.send_single("➕ *Новая разрешённая группа*\n\n1. Добавь меня в группу (лучше админом с правом удалять сообщения; "
+                              "чтобы я видел все сообщения, отключи режим приватности в @BotFather).\n"
+                              "2. Отправь в этой группе команду `/allow_group` (может только владелец) — или пришли сюда её chat\\_id "
+                              "(число вида `-100…`).\n\nОтмена: `/cancel`.\n"
+                              "_У новой группы свои настройки (права по умолчанию — «спрашивать»)._",
+                              chat_id=cq_chat_id, thread_id=cq_thread_id)
+            return
+        elif data.startswith("settings_del_group_"):
+            try:
+                gid = int(data[len("settings_del_group_"):])
+            except ValueError:
+                tgapi.answer_callback(cq_id, "Неверная группа")
+                return
+            ok = storage.remove_extra_group(gid)
+            tgapi.answer_callback(cq_id, "Группа убрана" if ok else "Такой группы нет")
         elif data == "settings_clear_history":
             storage.reset_history(claude_run.chat_thread_to_topic_id(cq_chat_id, cq_thread_id))
             tgapi.answer_callback(cq_id, "История очищена")
         elif data in ("settings_perm_allow_all", "settings_perm_ask"):
             s["permissions"] = "ask" if data.endswith("_ask") else "allow_all"
-            storage.save_settings(s)
+            storage.save_settings(s, chat_id=cq_chat_id)
             tgapi.answer_callback(cq_id, "Права: спрашивать" if s["permissions"] == "ask" else "Права: разрешать всё")
         elif data == "style_brief":
             s["style"] = "brief"
-            storage.save_settings(s)
+            storage.save_settings(s, chat_id=cq_chat_id)
             tgapi.answer_callback(cq_id, "Стиль: Краткий")
         elif data == "style_detailed":
             s["style"] = "detailed"
-            storage.save_settings(s)
+            storage.save_settings(s, chat_id=cq_chat_id)
             tgapi.answer_callback(cq_id, "Стиль: Подробный")
         elif data.startswith("settings_model_"):
             new_model = data[len("settings_model_"):]
@@ -603,7 +626,7 @@ def handle_callback(cq):
                 tgapi.answer_callback(cq_id, "Неизвестная модель")
                 return
             s["model"] = new_model
-            storage.save_settings(s)
+            storage.save_settings(s, chat_id=cq_chat_id)
             label = keyboards.MODEL_LABELS[new_model]
             tgapi.answer_callback(cq_id, f"Модель: {label}. Перезапускаю...")
             requests.post(f"{core.API}/editMessageText", json={
@@ -618,13 +641,13 @@ def handle_callback(cq):
             tgapi.answer_callback(cq_id)
             return
 
-        settings_text = keyboards.get_settings_text()
+        settings_text = keyboards.get_settings_text(cq_chat_id)
         requests.post(f"{core.API}/editMessageText", json={
             "chat_id": cq_chat_id,
             "message_id": msg_id,
             "text": mdfmt.markdown_to_html(settings_text),
             "parse_mode": "HTML",
-            "reply_markup": keyboards.get_settings_inline()
+            "reply_markup": keyboards.get_settings_inline(cq_chat_id)
         })
         return
 

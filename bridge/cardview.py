@@ -304,7 +304,7 @@ def find_card(tool_use_id):
         return dict(_cards[tool_use_id]) if tool_use_id in _cards else None
 
 
-def make_stream_handler(chat_id, thread_id, placeholder_id=None, react_target=None, turn_state=None):
+def make_stream_handler(chat_id, thread_id, placeholder_id=None, react_target=None, turn_state=None, show_cards=True):
     """Строит on_event-колбэк для ask_claude: каждый вызов инструмента и каждый
     промежуточный текстовый блок уходит отдельным сообщением в чат (а не правит
     одно "Думаю..."). Вызовы mcp__telegram__* выполняются как действия (файл, реакция,
@@ -325,6 +325,8 @@ def make_stream_handler(chat_id, thread_id, placeholder_id=None, react_target=No
 
     def on_event(kind, payload):
         clear_placeholder()
+        if not show_cards and kind in ("tool_start", "tool_done"):
+            return   # настройка группы «Показывать карточки» выключена
         if kind == "tool_start":
             label = payload["label"]
             full = payload.get("full")

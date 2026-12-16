@@ -41,22 +41,32 @@ MAIN_BUTTON_TEXTS = frozenset([
     "⏰ Напоминание", "⏱ Лимиты", "➕ Создать тему", "♟ Шахматы", "📤 Резервный", "🤖 Claude", "🖥 Команды"])
 
 
-def get_settings_text():
-    """Текст экрана «⚙️ Настройки Claude» (один на все места, где он показывается)."""
-    s = storage.load_settings()
+def _scope_line(chat_id):
+    """Чьи это настройки: у каждой группы свои (личка с владельцем относится к главной группе)."""
+    cid = storage.settings_chat(chat_id=chat_id)
+    if cid == storage._main_chat():
+        return "📍 Настройки главной группы (и личных сообщений)"
+    from bridge import tgapi
+    return "📍 Настройки группы «%s»" % tgapi.chat_title(cid).replace("_", " ").replace("*", " ")
+
+
+def get_settings_text(chat_id=None):
+    """Текст экрана «⚙️ Настройки Claude» (один на все места, где он показывается). chat_id — где открыто меню."""
+    s = storage.load_settings(chat_id=chat_id)
     style_label = "Подробный" if s["style"] == "detailed" else "Краткий"
     model_label = MODEL_LABELS.get(s.get("model", "sonnet"), s.get("model", "?"))
     perm_label = "спрашивать" if s.get("permissions", "allow_all") == "ask" else "разрешать всё"
-    return (f"⚙️ *Настройки Claude*\n\n"
+    return (f"⚙️ *Настройки Claude*\n_{_scope_line(chat_id)}_\n\n"
             f"✍️ Стиль: `{style_label}`\n"
             f"🤖 Модель: `{model_label}`\n"
             f"🔐 Права: `{perm_label}`\n"
             f"💬 Только по упоминанию: `{'вкл' if s.get('mention_only') else 'выкл'}`\n"
-            f"🔒 Настройки только владельцу: `{'вкл' if s.get('owner_only_settings', True) else 'выкл'}`")
+            f"🔒 Настройки только владельцу: `{'вкл' if s.get('owner_only_settings', True) else 'выкл'}`\n"
+            f"🗂 Карточки инструментов: `{'вкл' if s.get('show_cards', True) else 'выкл'}`")
 
 
-def get_settings_inline():
-    s = storage.load_settings()
+def get_settings_inline(chat_id=None):
+    s = storage.load_settings(chat_id=chat_id)
     style = s["style"]
     model = s.get("model", "sonnet")
     style_label = "📝 Подробный" if style == "detailed" else "✂️ Краткий"
@@ -73,6 +83,14 @@ def get_settings_inline():
         mark = " ✓" if perm == mode else ""
         return {"text": f"{label}{mark}", "callback_data": f"settings_perm_{mode}"}
 
+    group_rows = []
+    if storage.settings_chat(chat_id=chat_id) == storage._main_chat():
+        # группами управляют из главной группы / личных сообщений
+        from bridge import tgapi
+        group_rows.append([{"text": "➕ Добавить группу", "callback_data": "settings_add_group"}])
+        for g in storage.extra_groups():
+            group_rows.append([{"text": f"🗑 Убрать группу «{tgapi.chat_title(g)}»"[:60], "callback_data": f"settings_del_group_{g}"}])
+
     return {
         "inline_keyboard": [
             [{"text": f"Стиль: {style_label}", "callback_data": "settings_noop"},
@@ -83,23 +101,22 @@ def get_settings_inline():
             [perm_btn("allow_all", "✅ Разрешать всё"), perm_btn("ask", "🔐 Спрашивать")],
             [{"text": f"💬 Только по упоминанию: {'✅ вкл' if s.get('mention_only') else '⬜ выкл'}", "callback_data": "settings_toggle_mention"}],
             [{"text": f"🔒 Настройки только владельцу: {'✅ вкл' if s.get('owner_only_settings', True) else '⬜ выкл'}", "callback_data": "settings_toggle_owner"}],
+            [{"text": f"🗂 Карточки инструментов: {'✅ вкл' if s.get('show_cards', True) else '⬜ выкл'}", "callback_data": "settings_toggle_cards"}],
             [{"text": "📂 Доступность тем", "callback_data": "settings_topics"}],
             [{"text": "🗑 Очистить историю", "callback_data": "settings_clear_history"}],
+            *group_rows,
         ]
     }
 
 
-def all_history_topics():
-    """[(topic_id, название)] всех тем, историю которых умеет читать коннектор history."""
-    import json
-    try:
-        with open(consts.TOPICS_FILE) as f:
-            topics = json.load(f)
-    except Exception:
-        topics = {}
-    res = [(f"group_{tid}", name) for tid, name in topics.items()]
-    res.append(("group_general", "General"))
-    res.append(("dm", "Личные сообщения"))
+def all_history_topics(chat_id=None):
+    """[(topic_id, название)] тем группы, историю которых умеет читать коннектор history: темы группы и General;
+    личка с владельцем — только у главной группы (даже если в ней нет тем: General и ЛС выбираются всегда)."""
+    cid = storage.settings_chat(chat_id=chat_id)
+    res = [(storage.topic_id_for(cid, int(tid)), name) for tid, name in storage.load_topics(cid).items() if str(tid).isdigit()]
+    res.append((storage.topic_id_for(cid, None), "General"))
+    if cid == storage._main_chat():
+        res.append(("dm", "Личные сообщения"))
     return res
 
 
@@ -108,10 +125,10 @@ def get_topics_text():
             "вместо истории он получит просьбу не трогать тему или попросить тебя её открыть.")
 
 
-def get_topics_inline():
-    closed = set(storage.load_settings().get("closed_topics", []))
+def get_topics_inline(chat_id=None):
+    closed = set(storage.load_settings(chat_id=chat_id).get("closed_topics", []))
     rows, row = [], []
-    for tid, name in all_history_topics():
+    for tid, name in all_history_topics(chat_id):
         mark = "🔒" if tid in closed else "✅"
         row.append({"text": f"{mark} {name}"[:40], "callback_data": f"settings_tp_{tid}"})
         if len(row) == 2:

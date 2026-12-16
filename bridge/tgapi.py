@@ -81,6 +81,23 @@ def clear_chat_messages():
     except Exception:
         return 0
 
+_chat_titles = {}
+
+
+def chat_title(chat_id):
+    """Название чата/группы (getChat, кэш); при ошибке — сам id."""
+    if chat_id in _chat_titles:
+        return _chat_titles[chat_id]
+    try:
+        r = requests.get(f"{core.API}/getChat", params={"chat_id": chat_id}, timeout=10).json()
+        if r.get("ok"):
+            _chat_titles[chat_id] = r["result"].get("title") or str(chat_id)
+            return _chat_titles[chat_id]
+    except Exception as e:
+        print(f"[getChat] {type(e).__name__}: {e}")
+    return str(chat_id)
+
+
 _bot_identity = None
 
 
