@@ -171,10 +171,44 @@ def rich_message_text(rm):
     return "\n".join(l for l in lines if l.strip())
 
 
+_ACTIONS_RU = {
+    "ChatCreate": "создана группа", "ChannelCreate": "создан канал", "ChatAddUser": "в группу добавлены участники",
+    "ChatDeleteUser": "участник покинул группу или был удалён", "ChatJoinedByLink": "участник вступил по ссылке",
+    "ChatJoinedByRequest": "участник вступил по заявке", "ChatEditPhoto": "изменено фото группы",
+    "ChatDeletePhoto": "удалено фото группы", "PinMessage": "закреплено сообщение", "HistoryClear": "история очищена",
+    "GroupCall": "видеочат", "GroupCallScheduled": "запланирован видеочат", "InviteToGroupCall": "приглашение в видеочат",
+    "SetMessagesTTL": "изменён таймер автоудаления", "SetChatTheme": "изменена тема оформления чата",
+    "SetChatWallPaper": "изменены обои чата", "BoostApply": "буст группы", "GiftPremium": "подарок Telegram Premium",
+    "GiftStars": "подарок звёзд", "ChatMigrateTo": "группа преобразована в супергруппу",
+    "ChannelMigrateFrom": "группа перенесена из обычной", "TopicCreate": "создана тема",
+    "TopicEdit": "тема изменена", "ContactSignUp": "участник зарегистрировался в Telegram",
+}
+
+
+def _action_text(action):
+    """Служебное сообщение Telegram (вступление, закреп, смена названия, видеочат …) → строка для истории."""
+    name = type(action).__name__.replace("MessageAction", "")
+    base = _ACTIONS_RU.get(name, f"служебное событие {name}")
+    title = getattr(action, "title", None)
+    if name == "ChatEditTitle":
+        return f"[служебное] название группы изменено на «{title}»"
+    if name in ("TopicCreate", "TopicEdit") and title:
+        base += f" «{title}»"
+    if name == "TopicEdit":
+        if getattr(action, "closed", None):
+            base += " (закрыта)"
+        elif getattr(action, "closed", None) is False:
+            base += " (открыта)"
+    if name == "SetMessagesTTL" and getattr(action, "period", None) is not None:
+        base += f": {action.period} с" if action.period else ": выключен"
+    return f"[служебное] {base}"
+
+
 def _line(m):
     """'U|2026-10-27 18:56|текст' / 'C|…' — формат прежних файлов истории (его понимает build_prompt) или None."""
     if getattr(m, "action", None) is not None:
-        return None
+        ts = m.date.astimezone().strftime("%Y-%m-%d %H:%M")
+        return f"U|{ts}|{_action_text(m.action)}"
     text = (getattr(m, "message", "") or "").strip()
     if not text and getattr(m, "rich_message", None) is not None:
         text = rich_message_text(m.rich_message).strip()

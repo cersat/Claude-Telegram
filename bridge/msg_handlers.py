@@ -182,7 +182,66 @@ def _save_unknown_message(msg, fields):
         return None
 
 
+_SERVICE_RU = (
+    ("forum_topic_created", lambda m: f"создана тема «{m['forum_topic_created'].get('name', '')}»"),
+    ("forum_topic_edited", lambda m: "тема изменена" + (f": «{m['forum_topic_edited']['name']}»" if m["forum_topic_edited"].get("name") else "")),
+    ("forum_topic_closed", lambda m: "тема закрыта"), ("forum_topic_reopened", lambda m: "тема открыта снова"),
+    ("general_forum_topic_hidden", lambda m: "тема General скрыта"), ("general_forum_topic_unhidden", lambda m: "тема General показана"),
+    ("pinned_message", lambda m: "закреплено сообщение"),
+    ("new_chat_members", lambda m: "в группу добавлены: " + ", ".join(
+        (u.get("username") and "@" + u["username"]) or u.get("first_name", "?") for u in m["new_chat_members"])),
+    ("left_chat_member", lambda m: "участник вышел или удалён: " + ((m["left_chat_member"].get("username") and "@" + m["left_chat_member"]["username"])
+                                                                   or m["left_chat_member"].get("first_name", "?"))),
+    ("new_chat_title", lambda m: f"название группы изменено на «{m['new_chat_title']}»"),
+    ("new_chat_photo", lambda m: "изменено фото группы"), ("delete_chat_photo", lambda m: "удалено фото группы"),
+    ("group_chat_created", lambda m: "создана группа"), ("supergroup_chat_created", lambda m: "создана супергруппа"),
+    ("migrate_to_chat_id", lambda m: "группа преобразована в супергруппу"), ("migrate_from_chat_id", lambda m: "группа перенесена из обычной"),
+    ("video_chat_scheduled", lambda m: "запланирован видеочат"), ("video_chat_started", lambda m: "начат видеочат"),
+    ("video_chat_ended", lambda m: "видеочат завершён"), ("video_chat_participants_invited", lambda m: "приглашение в видеочат"),
+    ("message_auto_delete_timer_changed", lambda m: "изменён таймер автоудаления"), ("boost_added", lambda m: "буст группы"),
+    ("chat_background_set", lambda m: "изменён фон чата"), ("write_access_allowed", lambda m: "разрешена отправка сообщений"),
+    ("proximity_alert_triggered", lambda m: "сработало оповещение о близости"),
+    ("giveaway_created", lambda m: "создан розыгрыш"), ("giveaway_completed", lambda m: "розыгрыш завершён"),
+    ("checklist_tasks_done", lambda m: "отмечены пункты чек-листа"), ("checklist_tasks_added", lambda m: "добавлены пункты чек-листа"),
+    ("paid_message_price_changed", lambda m: "изменена цена платных сообщений"),
+    ("direct_message_price_changed", lambda m: "изменена цена личных сообщений"),
+)
+
+
+def _service_text(msg):
+    """Описание служебного сообщения (вступление, закрепление, смена названия …) или None, если сообщение обычное."""
+    for field, fn in _SERVICE_RU:
+        if field in msg:
+            try:
+                return fn(msg)
+            except Exception:
+                return field
+    return None
+
+
+def _record_service(msg, text):
+    """Служебное сообщение попадает в историю темы (в Telegram оно уже лежит — нужно лишь запомнить id; при истории
+    на диске дописывается строка), агента не запускает."""
+    chat_id = msg.get("chat", {}).get("id")
+    if not storage.is_allowed_group(chat_id):
+        return
+    topic_id = storage.topic_id_for(chat_id, msg.get("message_thread_id"))
+    try:
+        if consts.HISTORY_FROM_TELEGRAM:
+            from bridge import tghistory
+            if msg.get("message_id"):
+                tghistory.note(topic_id, msg["message_id"])
+        else:
+            storage.save_history("Пользователь", f"[служебное] {text}", topic_id=topic_id)
+    except Exception as e:
+        print(f"[service] не удалось записать в историю: {type(e).__name__}: {e}")
+
+
 def handle_message(msg):
+
+    _svc = _service_text(msg)
+    if _svc:
+        _record_service(msg, _svc)
 
     # Обрабатываем создание темы до проверки прав
     if "forum_topic_created" in msg:
@@ -197,12 +256,7 @@ def handle_message(msg):
         return
 
     # Пропускаем сервисные уведомления (закреп, вступление, выход и т.д.)
-    service_fields = ("pinned_message", "new_chat_members", "left_chat_member",
-                      "new_chat_title", "new_chat_photo", "delete_chat_photo",
-                      "group_chat_created", "supergroup_chat_created",
-                      "migrate_to_chat_id", "migrate_from_chat_id",
-                      "forum_topic_closed", "forum_topic_reopened", "forum_topic_edited",
-                      "general_forum_topic_hidden", "general_forum_topic_unhidden")
+    service_fields = tuple(f for f, _ in _SERVICE_RU)   # все служебные типы (уже записаны в историю выше)
     if any(f in msg for f in service_fields):
         return
 
