@@ -247,7 +247,7 @@ def handle_message(msg):
     # Не трекаем её как "последнее сообщение" — иначе правка реального последнего
     # сообщения (того, что обрабатывалось) перестаёт совпадать с last_ids и игнорируется.
     stop_cmd = original_text.strip().split("@")[0].lower() if original_text else ""
-    if stop_cmd in ("/stop", "!стоп"):
+    if stop_cmd in ("/stop", "/стоп", "!стоп"):
         stopped = procs.stop_proc(procs.stream_key(topic_id))
         reply = "🛑 Остановил." if stopped else "Сейчас ничего не выполняется."
         tgapi.send_single(reply, chat_id=tgt_chat_id, thread_id=tgt_thread_id, reply_to=tgt_reply_to)
@@ -256,7 +256,7 @@ def handle_message(msg):
     # Отменяет любой режим ожидания ввода (память/напоминание/создание темы),
     # запущенный нажатием кнопки — без этого единственный выход был прислать
     # что-то, что бот молча запишет как содержимое этого ожидания.
-    if stop_cmd in ("/cancel", "!отмена"):
+    if stop_cmd in ("/cancel", "/отмена", "!отмена"):
         cancelled = []
         if shared.pending_memory_add:
             cancelled.append("запись в память")
