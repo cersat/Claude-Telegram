@@ -89,14 +89,18 @@ def handle_callback_safe(cq):
 
 def handle_callback(cq):
     from_id = cq.get("from", {}).get("id")
-    if from_id != ALLOWED_USER_ID:
-        requests.post(f"{core.API}/answerCallbackQuery", json={
-            "callback_query_id": cq["id"],
-            "text": "⛔ Только для владельца бота",
-            "show_alert": True
-        })
-        return
     data = cq.get("data", "")
+    if from_id != ALLOWED_USER_ID:
+        # «Запрещать участникам менять настройки» (по умолчанию вкл): все кнопки — отказ. Выключено — участникам доступно
+        # всё, кроме опасного: разрешения вызовов, питание, переключатели этих настроек и режим прав.
+        always_owner = data.startswith(("perm_", "power_", "settings_toggle_", "settings_perm_"))
+        if always_owner or storage.load_settings().get("owner_only_settings", True):
+            requests.post(f"{core.API}/answerCallbackQuery", json={
+                "callback_query_id": cq["id"],
+                "text": "⛔ Только для владельца бота",
+                "show_alert": True
+            })
+            return
     cq_id = cq["id"]
     msg_id = cq["message"]["message_id"]
     cq_chat_id = cq["message"]["chat"]["id"]
@@ -570,6 +574,14 @@ def handle_callback(cq):
                     "reply_markup": keyboards.get_topics_inline()
                 })
                 return
+        elif data == "settings_toggle_mention":
+            s["mention_only"] = not s.get("mention_only", False)
+            storage.save_settings(s)
+            tgapi.answer_callback(cq_id, "Только по упоминанию: вкл" if s["mention_only"] else "Только по упоминанию: выкл")
+        elif data == "settings_toggle_owner":
+            s["owner_only_settings"] = not s.get("owner_only_settings", True)
+            storage.save_settings(s)
+            tgapi.answer_callback(cq_id, "Настройки только владельцу: вкл" if s["owner_only_settings"] else "Настройки доступны участникам")
         elif data == "settings_clear_history":
             storage.reset_history(claude_run.chat_thread_to_topic_id(cq_chat_id, cq_thread_id))
             tgapi.answer_callback(cq_id, "История очищена")

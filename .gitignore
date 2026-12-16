@@ -15,6 +15,7 @@
 !auto_respond.py
 !bot_scheduler_mcp_server.py
 !config.py
+!do_nothing_mcp_server.py
 !fill_kabuddi.py
 !history_mcp_server.py
 !inject_inbox.py

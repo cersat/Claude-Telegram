@@ -35,6 +35,12 @@ MODEL_LABELS = {
     "haiku": "Haiku",
 }
 
+# Надписи кнопок нижней панели (текст сообщения = нажатие): настраивающие/служебные — только владельцу, если включено
+MAIN_BUTTON_TEXTS = frozenset([
+    "🔄 Сброс", "🏓 Пинг", "📊 Инфо", "🌀 Вентилятор", "🔌 Питание", "⚙️ Настройки", "📝 Память", "📋 Мои записи",
+    "⏰ Напоминание", "⏱ Лимиты", "➕ Создать тему", "♟ Шахматы", "📤 Резервный", "🤖 Claude", "🖥 Команды"])
+
+
 def get_settings_text():
     """Текст экрана «⚙️ Настройки Claude» (один на все места, где он показывается)."""
     s = storage.load_settings()
@@ -44,7 +50,9 @@ def get_settings_text():
     return (f"⚙️ *Настройки Claude*\n\n"
             f"✍️ Стиль: `{style_label}`\n"
             f"🤖 Модель: `{model_label}`\n"
-            f"🔐 Права: `{perm_label}`")
+            f"🔐 Права: `{perm_label}`\n"
+            f"💬 Только по упоминанию: `{'вкл' if s.get('mention_only') else 'выкл'}`\n"
+            f"🔒 Настройки только владельцу: `{'вкл' if s.get('owner_only_settings', True) else 'выкл'}`")
 
 
 def get_settings_inline():
@@ -73,6 +81,8 @@ def get_settings_inline():
             [model_btn("fable", "Fable"), model_btn("sonnet", "Sonnet")],
             [model_btn("opus", "Opus"), model_btn("haiku", "Haiku")],
             [perm_btn("allow_all", "✅ Разрешать всё"), perm_btn("ask", "🔐 Спрашивать")],
+            [{"text": f"💬 Только по упоминанию: {'✅ вкл' if s.get('mention_only') else '⬜ выкл'}", "callback_data": "settings_toggle_mention"}],
+            [{"text": f"🔒 Настройки только владельцу: {'✅ вкл' if s.get('owner_only_settings', True) else '⬜ выкл'}", "callback_data": "settings_toggle_owner"}],
             [{"text": "📂 Доступность тем", "callback_data": "settings_topics"}],
             [{"text": "🗑 Очистить историю", "callback_data": "settings_clear_history"}],
         ]

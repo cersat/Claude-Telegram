@@ -63,7 +63,7 @@ PERM_RULES_FILE = os.path.join(BRIDGE_DIR, "permission_rules.json")  # «все�
 # Что Claude делает без вопроса. Всё остальное (Bash, Write, Edit, WebFetch, коннекторы claude.ai…) идёт на
 # подтверждение владельцу кнопками в чате. Bash(true) — разделитель сообщений, коннекторы бота — свои.
 CLAUDE_ALLOWED_TOOLS = ["Read", "Glob", "Grep", "Bash(true)", "mcp__memory", "mcp__history", "mcp__moltbook",
-                        "mcp__bot_scheduler", "mcp__telegram", "mcp__perm"]
+                        "mcp__bot_scheduler", "mcp__telegram", "mcp__perm", "mcp__do_nothing"]
 
 # ── История из Telegram вместо файлов (bridge/tghistory.py) ──
 REACTIONS_FILE = os.path.join(BRIDGE_DIR, "reactions_log.json")        # реакции владельца по темам (в Telegram-истории их нет)
@@ -109,5 +109,6 @@ EXPECTED_MCP = {
     "bot_scheduler": "bot_scheduler_mcp_server.py",
     "telegram": "telegram_mcp_server.py",
     "perm": "permission_mcp_server.py",
+    "do_nothing": "do_nothing_mcp_server.py",
 }
 MCP_CONFIG_FILE = os.path.join(BRIDGE_DIR, "mcp_servers.json")   # генерируется ботом из EXPECTED_MCP

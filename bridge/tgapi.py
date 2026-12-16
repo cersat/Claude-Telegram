@@ -81,9 +81,54 @@ def clear_chat_messages():
     except Exception:
         return 0
 
+_bot_identity = None
+
+
+def bot_identity():
+    """(id, username в нижнем регистре) самого бота — из getMe, кэшируется; при ошибке сети id берётся из токена."""
+    global _bot_identity
+    if _bot_identity and _bot_identity[1]:
+        return _bot_identity
+    try:
+        r = requests.get(f"{core.API}/getMe", timeout=10).json()
+        if r.get("ok"):
+            _bot_identity = (r["result"]["id"], (r["result"].get("username") or "").lower())
+            return _bot_identity
+    except Exception as e:
+        print(f"[getMe] {type(e).__name__}: {e}")
+    try:
+        from secrets_local import TELEGRAM_BOT_TOKEN
+        return (int(TELEGRAM_BOT_TOKEN.split(":")[0]), "")
+    except Exception:
+        return (None, "")
+
+
+# ── Учёт сообщений одного хода Claude (нужен коннектору do_nothing: удалить всё, что отправил этот запуск) ──
+_turn_tls = threading.local()
+
+
+def collect_start():
+    """Начинает копить id сообщений, отправленных в этом потоке (ход Claude идёт целиком в одном потоке)."""
+    _turn_tls.sent = []
+
+
+def collect_stop():
+    """Заканчивает учёт, возвращает [(chat_id, message_id), …] отправленного с collect_start()."""
+    lst = getattr(_turn_tls, "sent", None)
+    _turn_tls.sent = None
+    return lst or []
+
+
+def _collect(chat_id, mid):
+    lst = getattr(_turn_tls, "sent", None)
+    if lst is not None and mid:
+        lst.append((chat_id if chat_id is not None else GROUP_CHAT_ID, mid))
+
+
 def cache_sent_message(msg_id, text, chat_id=None, thread_id=None):
     """Кэшируем отправленное сообщение для сопоставления с реакциями (и его тему/чат)."""
     global sent_messages
+    _collect(chat_id, msg_id)
     sent_messages[msg_id] = text[:200]
     message_chat_thread[msg_id] = (chat_id, thread_id)
     track_chat_message(msg_id)
@@ -579,6 +624,7 @@ def send_poll_tool(question, options, correct_option=0, explanation="", chat_id=
     _poll_cache[poll_id] = {"question": question, "options": options,
                              "chat_id": target_chat, "thread_id": thread_id}
     track_chat_message(mid)
+    _collect(target_chat, mid)
     return mid
 
 

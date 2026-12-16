@@ -12,6 +12,8 @@ from bridge import cardview, consts, core, procs, prompting, storage, tgapi
 
 STOPPED_SENTINEL = "🛑 Остановлено пользователем."
 LIMIT_HIT = "__limit_hit__"      # run_claude_turn вернул это, если ход не состоялся из-за лимита (запрос повторится сам)
+DO_NOTHING_TOOL = "mcp__do_nothing__do_nothing"
+DO_NOTHING_SENTINEL = "__do_nothing__"   # run_claude_streaming вернул это: Claude вызвал do_nothing без финального текста
 AUTH_FAILED = "__auth_failed__"  # run_claude_turn вернул это, если ход не состоялся из-за ошибки входа
 
 
@@ -94,6 +96,7 @@ def run_claude_streaming(cmd, on_event=None, proc_key=None, extra_env=None, abor
     pending_text = [None]
     tool_names = {}  # id -> исходное имя инструмента (нужно в tool_result, где имени уже нет)
     silent_ids = set()  # id вызовов без карточки (Bash true, mcp__telegram__*)
+    dn = {}  # do_nothing: {"id", "final" — текст прямо перед вызовом, "done" — результат вызова получен}
 
     def flush_pending():
         if pending_text[0] and on_event:
@@ -135,6 +138,15 @@ def run_claude_streaming(cmd, on_event=None, proc_key=None, extra_env=None, abor
                     last_text = block.get("text", "")
                     last_text_sent[0] = False
                 elif btype == "tool_use":
+                    if block.get("name") == DO_NOTHING_TOOL and "id" not in dn:
+                        # досрочное завершение: текст сразу перед вызовом (ещё не ушедший live) — финальный ответ
+                        dn["id"] = block.get("id")
+                        dn["final"] = (pending_text[0] or "").strip()
+                        pending_text[0] = None
+                        silent_ids.add(block.get("id"))
+                        had_output[0] = True
+                        print(f"[do_nothing] вызов, причина: {str((block.get('input') or {}).get('reason', ''))[:200]!r}")
+                        continue
                     flush_pending()
                     had_output[0] = True
                     tname = block.get("name", "?")
@@ -155,6 +167,9 @@ def run_claude_streaming(cmd, on_event=None, proc_key=None, extra_env=None, abor
                         })
         elif etype == "user":
             for block in d.get("message", {}).get("content", []):
+                if block.get("type") == "tool_result" and block.get("tool_use_id") == dn.get("id"):
+                    dn["done"] = True      # результат do_nothing получен — ход можно обрывать (как /stop)
+                    continue
                 if block.get("type") == "tool_result" and on_event:
                     tool_use_id = block.get("tool_use_id")
                     if tool_use_id in silent_ids:
@@ -188,10 +203,15 @@ def run_claude_streaming(cmd, on_event=None, proc_key=None, extra_env=None, abor
                     })
         elif etype == "result":
             final_text = d.get("result")
+        if dn.get("done"):
+            proc.terminate()
+            break
 
     proc.wait()
     if proc_key is not None:
         procs.unregister_proc(proc_key, proc)
+    if dn.get("done"):
+        return (dn.get("final") or DO_NOTHING_SENTINEL), 0, False
     user_stopped = getattr(proc, "_user_stopped", False)
     stderr_text = "".join(stderr_lines)
     if (final_text or "").strip():
@@ -330,7 +350,16 @@ def trigger_restart(chat_id, thread_id, prompt=""):
     subprocess.Popen(["sudo", "systemctl", "restart", "claude-telegram"])
 
 
-def run_claude_turn(prompt, chat_id=None, thread_id=None, topic_id=None,
+def run_claude_turn(*args, **kwargs):
+    """Обёртка: на время хода копит id отправленных сообщений (для do_nothing), см. _run_claude_turn."""
+    tgapi.collect_start()
+    try:
+        return _run_claude_turn(*args, **kwargs)
+    finally:
+        tgapi.collect_stop()
+
+
+def _run_claude_turn(prompt, chat_id=None, thread_id=None, topic_id=None,
                      ask_reply_to=None, telegram_reply_to=None, image_path=None,
                      reply_markup=None, react_chat_id=None, react_msg_id=None,
                      save_user_history=None, history_topic=None, model=None):
@@ -380,6 +409,21 @@ def run_claude_turn(prompt, chat_id=None, thread_id=None, topic_id=None,
         if react_target:
             tgapi.set_reaction(react_chat_id, react_msg_id, None)
         return LIMIT_HIT
+    if response == DO_NOTHING_SENTINEL:
+        # do_nothing без финального текста: удаляем ВСЁ, что отправил этот запуск (карточки, live-тексты, файлы…),
+        # кроме реакций; 👀 снимаем, если Claude не поставил свою реакцию
+        sent = tgapi.collect_stop()
+        for _c, _m in dict.fromkeys(sent):
+            try:
+                tgapi.delete_message(_m, chat_id=_c)
+            except Exception as e:
+                print(f"[do_nothing] не удалось удалить {_m}: {e}")
+        print(f"[do_nothing] ход завершён молча, удалено сообщений: {len(sent)}")
+        if save_user_history is not None:
+            storage.save_history("Пользователь", save_user_history, topic_id=hist_topic)
+        if react_target and not turn_state["reacted"]:
+            tgapi.set_reaction(react_chat_id, react_msg_id, None)
+        return None
     print(f"[FINAL_TEXT len={len(response) if response else 0}] {response[:200]!r}")
 
     if response == STOPPED_SENTINEL:

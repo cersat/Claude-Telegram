@@ -1,5 +1,6 @@
 """Обработчики входящих сообщений."""
 
+import time
 import threading
 import requests
 import os
@@ -119,6 +120,30 @@ def handle_edited_message(msg):
     else:
         synthetic["text"] = note + new_text
     handle_message(synthetic)
+
+
+_NAME_RE = re.compile(r"(?<![\w@])@?(?:claude|клод\w*|клауд\w*)(?![\w])", re.IGNORECASE)
+_mention_groups = {}   # media_group_id -> время: альбом, подпись которого содержала упоминание (остальные части — тоже ему)
+
+
+def _is_addressed(msg, text):
+    """Обращено ли сообщение к боту: @имя_бота, @Claude, «Клод»/«Claude» (и склонения), ответ на сообщение бота."""
+    bot_id, bot_name = tgapi.bot_identity()
+    t = text or ""
+    if bot_name and re.search(r"(?<![\w])@" + re.escape(bot_name) + r"(?![\w])", t, re.IGNORECASE):
+        return True
+    for e in (msg.get("entities") or []) + (msg.get("caption_entities") or []):
+        if e.get("type") == "text_mention" and (e.get("user") or {}).get("id") == bot_id:
+            return True
+    if _NAME_RE.search(t):
+        return True
+    reply = msg.get("reply_to_message") or {}
+    if bot_id and (reply.get("from") or {}).get("id") == bot_id:
+        return True
+    gid = msg.get("media_group_id")
+    if gid and gid in _mention_groups:
+        return True
+    return False
 
 
 def handle_message(msg):
@@ -261,6 +286,31 @@ def handle_message(msg):
             requests.post(f"{core.API}/sendMessage", json=payload)
         threading.Thread(target=run_gemma_cmd, daemon=True).start()
         return
+
+    cfg = storage.load_settings()
+    # «Запрещать участникам менять настройки бота»: нажатие кнопки нижней панели текстом — отказ всем, кроме владельца
+    if (from_id != ALLOWED_USER_ID and cfg.get("owner_only_settings", True)
+            and original_text.strip() in keyboards.MAIN_BUTTON_TEXTS):
+        tgapi.send_single("⛔ Только для владельца бота", chat_id=tgt_chat_id, thread_id=tgt_thread_id,
+                          reply_to=tgt_reply_to, attach_keyboard=False)
+        return
+
+    # «Работать только по упоминанию»: в группе Claude запускается лишь для сообщений с обращением к нему.
+    # Кнопки нижней панели, /команды и ожидаемый ввод владельца (память, напоминание, тема) обрабатываются как обычно.
+    if cfg.get("mention_only") and source_chat_id == GROUP_CHAT_ID:
+        in_flow = from_id == ALLOWED_USER_ID and any((
+            shared.pending_memory_add, shared.pending_memory_edit, shared.pending_memory_append,
+            shared.pending_reminder, shared.pending_create_topic))
+        is_ui = original_text.strip() in keyboards.MAIN_BUTTON_TEXTS or original_text.startswith("/")
+        if not (in_flow or is_ui):
+            if _is_addressed(msg, original_text or caption):
+                gid = msg.get("media_group_id")
+                if gid:
+                    _mention_groups[gid] = time.time()
+                    for k in [k for k, t in _mention_groups.items() if time.time() - t > 600]:
+                        del _mention_groups[k]
+            else:
+                return
 
     if incoming_msg_id:
         tgapi.track_last_message(topic_id, incoming_msg_id)
