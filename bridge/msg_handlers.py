@@ -146,6 +146,27 @@ def _is_addressed(msg, text):
     return False
 
 
+# Кубики Telegram: эмодзи -> (название, максимум, как читать значение)
+_DICE = {
+    "🎲": ("кубик", 6, lambda v: ""),
+    "🎯": ("дартс", 6, lambda v: " (6 — яблочко)" if v == 6 else " (мимо мишени)" if v == 1 else ""),
+    "🏀": ("баскетбол", 5, lambda v: " (попал в корзину)" if v >= 4 else " (промах)"),
+    "⚽": ("футбол", 5, lambda v: " (гол)" if v >= 3 else " (мимо ворот)"),
+    "🎳": ("боулинг", 6, lambda v: " (страйк)" if v == 6 else ""),
+    "🎰": ("слот-машина", 64, lambda v: " (джекпот: три семёрки)" if v == 64 else ""),
+}
+
+
+def _dice_note(dice):
+    """Текст для Claude про брошенный кубик: что выпало и что это значит."""
+    emoji, value = dice.get("emoji", "🎲"), dice.get("value")
+    name, top, meaning = _DICE.get(emoji, ("кубик", None, lambda v: ""))
+    of = f" из {top}" if top else ""
+    mean = meaning(value) if isinstance(value, int) else ""
+    return (f"[Системное уведомление] Пользователь бросил {name} {emoji}: выпало {value}{of}{mean}. "
+            f"Значение определил сам Telegram. Отреагируй по ситуации.")
+
+
 def handle_message(msg):
 
     # Обрабатываем создание темы до проверки прав
@@ -530,6 +551,19 @@ def handle_message(msg):
                 "thread_id": msg_thread_id,
             }
 
+        return
+
+    # Кубик (🎲 🎯 🏀 ⚽ 🎳 🎰): значение выбирает сам Telegram, приходит в msg["dice"]
+    dice = msg.get("dice")
+    if dice:
+        note = _dice_note(dice)
+        def _run_dice(_cid=tgt_chat_id, _tid=tgt_thread_id, _kb=reply_kb, _topic=topic_id,
+                      _src_chat=source_chat_id, _inc_msg=incoming_msg_id, _rt=tgt_reply_to):
+            claude_run.run_claude_turn(note, chat_id=_cid, thread_id=_tid, topic_id=_topic, reply_markup=_kb,
+                                       telegram_reply_to=_rt, react_chat_id=_src_chat, react_msg_id=_inc_msg,
+                                       save_user_history=f"[кубик] {dice.get('emoji', '')} {dice.get('value', '?')}",
+                                       history_topic=_topic)
+        threading.Thread(target=_run_dice, daemon=True).start()
         return
 
     # Фото — скачиваем и анализируем
