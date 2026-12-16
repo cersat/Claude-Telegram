@@ -16,7 +16,7 @@ from scheduled_jobs_store import add_job, jobs_lock, new_job_id
 MAX_RETRIES = 3          # сколько раз повторять запрос, упёршийся в лимит
 RETRY_DELAY = 60         # через сколько секунд после сброса лимита повторять запрос
 RETRY_MARK = "[Автоповтор"
-_LIMIT_RE = re.compile(r"^\s*You['’]ve hit your (?:\w+ )?limit", re.IGNORECASE)
+_LIMIT_RE = re.compile(r"^\s*You['’]ve hit your (?:[\w-]+ ){0,3}limit", re.IGNORECASE)
 _RESET_RE = re.compile(r"resets\s+(?:([A-Za-z]{3})\s+(\d{1,2}),\s*)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([^)]+)\)",
                        re.IGNORECASE)
 _notice_lock = threading.Lock()
